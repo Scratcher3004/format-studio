@@ -453,6 +453,9 @@ public class CodegenTests
                         "  - {name: extra, type: u8, if: \"kind == Color::green\"}\n  - {name: label, type: {string: utf8, length: zero}}\n" +
                         "  - {name: textLen, type: u8, computed: \"len(scores) * 2\"}\n  - {name: scores, type: \"u16[textLen / 2]\"}\n" +
                         "  - {name: tagNum, type: u8, computed: tagof(shape)}\n  - shape: Shape\n  - tail: bytes[eof]\n"),
+        ("Flagged.yaml", "struct: Flagged\nfields:\n  - packed: Packed\n  - {name: doubled, type: i32, computed: \"packed.delta * 2\"}\n" +
+                         "  - {name: extra, type: u8, if: packed.enabled}\n  - {name: green, type: u16, if: \"packed.color == Color::green\"}\n" +
+                         "  - {name: items, type: \"u8[packed.rest & 3]\"}\n"),
         ("Rest.yaml", "struct: Rest\nfields:\n  - head: u8\n  - items: i16[eof]\n"),
         ("Ping.yaml", "packet: Ping\nid: 5\nfields:\n  - time: i64\n"));
 

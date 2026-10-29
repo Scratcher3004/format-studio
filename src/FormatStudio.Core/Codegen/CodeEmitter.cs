@@ -1083,6 +1083,20 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             ? named.Name
             : null;
 
+    /// <summary>The type of a bit field member as expressions see it: a bool, an enum or an integer that fits the member.</summary>
+    private static TypeRef BitMemberRef(BitFieldMember member) => member.Type switch
+    {
+        "bool" => new PrimitiveRef(PrimitiveKind.Bool),
+        null => new PrimitiveRef((member.Signed, member.Bits) switch
+        {
+            (true, <= 32) => PrimitiveKind.I32,
+            (true, _) => PrimitiveKind.I64,
+            (false, <= 32) => PrimitiveKind.U32,
+            _ => PrimitiveKind.U64,
+        }),
+        var enumName => new NamedRef(enumName),
+    };
+
     protected Value Translate(Expr expression, Context context)
     {
         switch (expression)
@@ -1119,6 +1133,13 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                 var target = Translate(memberExpr.Target, context);
                 if (BoundName(target) is { } boundName)
                     throw new CodegenException($"Can't access '{memberExpr.Name}' in {memberExpr}: {boundName} is bound to an existing type");
+                if (target.Type != null && Unalias(target.Type) is NamedRef { } bitRef && Definition(bitRef.Name) is BitfieldDef bitfield)
+                {
+                    var bitMember = bitfield.Members.FirstOrDefault(m => m.Name == memberExpr.Name)
+                        ?? throw new CodegenException($"{bitfield.Name} has no member '{memberExpr.Name}'");
+                    return FieldValue($"{target.Raw}.{MemberName(bitMember.Name, bitfield.Name)}", BitMemberRef(bitMember), false);
+                }
+
                 if (target.Type == null || Unalias(target.Type) is not NamedRef named || Definition(named.Name) is not StructDef structDef)
                     throw new CodegenException($"Can't access '{memberExpr.Name}' in {memberExpr}");
                 var field = structDef.Fields.FirstOrDefault(f => f.Name == memberExpr.Name && f.IsInput)

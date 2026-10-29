@@ -110,7 +110,7 @@ uses it:
 
 Definitions that use these are reported as errors and not generated; the other definitions are.
 
-- `_parent` and `_root` in expressions, and members of bit fields in expressions (`flags.hasMax`).
+- `_parent` and `_root` in expressions.
 - String encodings other than UTF-8, ASCII and Latin-1 (`mutf8`, `utf16le`, `utf16be`).
 - Lengths: `zero` for bytes; `eof` and `until` for maps; `until` for anything but arrays of structs (and the condition
   may only use fields stored in the element); `zero` and `eof` for `sized` values.
