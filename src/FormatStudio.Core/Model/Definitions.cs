@@ -90,10 +90,24 @@ public sealed class FieldDef
     public bool IsInput => Const == null && Computed == null;
 }
 
+/// <summary>A parameter of a struct: a name and the type of the value passed.</summary>
+public sealed class ParamDef
+{
+    public required string Name { get; set; }
+    public required TypeRef Type { get; set; }
+    public string? Doc { get; set; }
+}
+
 /// <summary>A sequence of fields. Packets are structs with an id.</summary>
 public sealed class StructDef : TypeDef
 {
     public List<FieldDef> Fields { get; } = [];
+
+    /// <summary>
+    /// Values the use site passes in (<c>Section(palette.size, compressed)</c>): they are not on the wire, and the
+    /// struct's expressions can use them like fields. Booleans, integers and enums.
+    /// </summary>
+    public List<ParamDef> Params { get; } = [];
     public bool IsPacket { get; set; }
     public long? Id { get; set; }
     public NumberBase IdBase { get; set; } = NumberBase.Hex;

@@ -56,7 +56,7 @@ public static class Simulator
 
     /// <summary>The types fuzzing covers when none are named: the packets, or all structs of a project without packets.</summary>
     public static IEnumerable<StructDef> FuzzTypes(FormatProject project) =>
-        project.Packets.Any() ? project.Packets : project.Types.Values.OfType<StructDef>();
+        project.Packets.Any() ? project.Packets : project.Types.Values.OfType<StructDef>().Where(s => s.Params.Count == 0);
 
     /// <summary>
     /// The seed of the random value of one iteration for one type. Unlike <see cref="HashCode"/>, which differs from
@@ -108,7 +108,7 @@ public static class Simulator
     {
         candidates ??= codec.Project.Packets.Any()
             ? codec.Project.Packets
-            : codec.Project.Types.Values.OfType<StructDef>();
+            : codec.Project.Types.Values.OfType<StructDef>().Where(s => s.Params.Count == 0);
         return candidates
             .Select(candidate => new IdentifyMatch(candidate, codec.Decode(new NamedRef(candidate.Name), bytes)))
             .OrderByDescending(match => match.Score)

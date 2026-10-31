@@ -86,6 +86,9 @@ internal sealed class NettyEmitter(FormatProject project, JavaOptions options, N
         var name = TypeName(definition);
         switch (definition)
         {
+            case StructDef { Params.Count: > 0 }:
+                // Read and written with its parameters, which a StreamCodec can't pass: the structs holding it have manual codecs.
+                break;
             case StructDef structDef:
                 StructCodec(structDef, name, w);
                 if (structDef.IsPacket && structDef.TextId != null) PayloadMembers(name, w);
@@ -197,7 +200,7 @@ internal sealed class NettyEmitter(FormatProject project, JavaOptions options, N
             }
             case NamedRef named when Binding(named) is { } bound:
                 return bound.Codec is { } boundCodec ? NativeTemplate(boundCodec, null, new Dictionary<string, string>()) : null;
-            case NamedRef { As: null, Tag: null } named:
+            case NamedRef { As: null, Tag: null } named when named.Arguments.Count == 0:
                 return Definition(named.Name) switch
                 {
                     AliasDef alias when !IsExcluded(alias) => Codec(alias.Target, field),

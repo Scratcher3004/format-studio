@@ -166,7 +166,7 @@ public sealed class DslReader
 
     private StructDef ReadStruct(YamlMappingNode map, string name, bool packet)
     {
-        CheckKeys(map, packet ? ["packet", "id", "groups", "fields"] : ["struct", "fields"], packet ? "a packet" : "a struct");
+        CheckKeys(map, packet ? ["packet", "id", "groups", "fields"] : ["struct", "params", "fields"], packet ? "a packet" : "a struct");
         var definition = new StructDef { Name = name, IsPacket = packet };
         if (packet)
         {
@@ -188,6 +188,16 @@ public sealed class DslReader
                     definition.Groups.AddRange(sequence.Children.Select(group => Scalar(group, "group")));
                 else
                     definition.Groups.Add(Scalar(groups, "groups"));
+            }
+        }
+
+        if (Get(map, "params") is { } parameters)
+        {
+            foreach (var (key, value) in Map(parameters, "'params'").Children)
+            {
+                var parameterName = Identifier(key, "parameter name");
+                if (definition.Params.Any(p => p.Name == parameterName)) throw Fail(key, $"Duplicate parameter '{parameterName}'");
+                definition.Params.Add(new ParamDef { Name = parameterName, Type = ParseType(value) });
             }
         }
 
@@ -448,14 +458,16 @@ public sealed class DslReader
                 if (!TypeExpressions.IsTypeName(name)) throw Fail(value, $"'{name}' is not a native type name");
                 return new NativeRef(name, Get(map, "args") is { } args ? NativeArgs(args) : []);
             default:
-                CheckKeys(map, ["type", "as", "tag"], "a type reference");
+                CheckKeys(map, ["type", "as", "tag", "args"], "a type reference");
                 var inner = ParseType(value);
-                if (Get(map, "as") == null && Get(map, "tag") == null) return inner;
-                if (inner is not NamedRef named) throw Fail(node, "'as' and 'tag' only apply to named types");
+                if (Get(map, "as") == null && Get(map, "tag") == null && Get(map, "args") == null) return inner;
+                if (inner is NativeRef { Args.Count: 0 } bare) inner = new NamedRef(bare.Name);
+                if (inner is not NamedRef named) throw Fail(node, "'as', 'tag' and 'args' only apply to named types");
                 return named with
                 {
                     As = Get(map, "as") is { } asNode ? ParsePrimitive(asNode) : null,
                     Tag = OptionalString(map, "tag"),
+                    Args = Get(map, "args") is { } argsNode ? NativeArgs(argsNode) : null,
                 };
         }
     }

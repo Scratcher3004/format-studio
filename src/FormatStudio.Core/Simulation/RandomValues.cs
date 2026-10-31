@@ -224,7 +224,7 @@ public sealed class RandomValues
             case AliasDef alias:
                 return Generate(alias.Target, field, scope, depth);
             case StructDef structDef:
-                return Struct(structDef, scope, depth);
+                return Struct(structDef, scope, depth, _context.Arguments(named, structDef, scope));
             case EnumDef enumDef:
                 if (enumDef.Members.Count == 0) return JsonValue.Create(0);
                 return JsonValue.Create(enumDef.Members[_random.Next(enumDef.Members.Count)].Name);
@@ -325,10 +325,10 @@ public sealed class RandomValues
         }
     }
 
-    private JsonObject Struct(StructDef structDef, StructScope? parent, int depth)
+    private JsonObject Struct(StructDef structDef, StructScope? parent, int depth, IReadOnlyDictionary<string, object?>? arguments = null)
     {
         var obj = new JsonObject();
-        var scope = new StructScope(_context, structDef, obj, parent);
+        var scope = new StructScope(_context, structDef, obj, parent, arguments);
         var lengthFields = LengthFields(structDef);
         var decisions = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var field in structDef.Fields)

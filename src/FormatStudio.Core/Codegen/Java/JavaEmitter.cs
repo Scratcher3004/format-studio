@@ -58,6 +58,10 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     /// <summary>The interfaces a struct's class implements; <paramref name="interfaceName"/> is the runtime's.</summary>
     protected virtual string StructInterfaces(StructDef structDef, string interfaceName) => interfaceName;
 
+    /// <summary>The <c>implements</c> clause of a struct; none for a struct with parameters, which can't be read without them.</summary>
+    private string Implements(StructDef structDef, string interfaceName) =>
+        structDef.Params.Count > 0 ? "" : $" implements {StructInterfaces(structDef, interfaceName)}";
+
     protected string PackagePath(string package) => package.Replace('.', '/');
 
     protected override string PathOf(TypeDef definition) => $"{PackagePath(PackageOf(definition))}/{JavaName(definition)}.java";
@@ -540,12 +544,12 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         {
             // The fields' documentation goes to the record's @param tags.
             Doc(w, structDef.Doc, fields.Select(f => $"@param {FieldMember(f.Name)} {Escape(FieldRemarks(f))}").ToList(), remarks);
-            w.OpenInline($"public record {name}({string.Join(", ", fields.Select(f => $"{FieldType(f)} {FieldMember(f.Name)}"))}) implements {StructInterfaces(structDef, interfaceName)}");
+            w.OpenInline($"public record {name}({string.Join(", ", fields.Select(f => $"{FieldType(f)} {FieldMember(f.Name)}"))}){Implements(structDef, interfaceName)}");
         }
         else
         {
             Doc(w, structDef.Doc, remarks);
-            w.OpenInline($"public final class {name} implements {StructInterfaces(structDef, interfaceName)}");
+            w.OpenInline($"public final class {name}{Implements(structDef, interfaceName)}");
         }
 
         if (structDef.IsPacket)
@@ -597,7 +601,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     private void ReadMethod(StructDef structDef, CodeWriter w)
     {
         var name = structDef.Name;
-        w.OpenInline($"public static {name} read(FormatReader reader) throws {IOException}");
+        w.OpenInline($"public static {name} read(FormatReader reader{ParameterList(structDef)}) throws {IOException}");
         if (options.Records)
         {
             // A record is created from all of its components at once: they are read into locals first.
@@ -682,8 +686,8 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     private void WriteMethod(StructDef structDef, CodeWriter w)
     {
-        w.Line("@Override");
-        w.OpenInline($"public void write(FormatWriter writer) throws {IOException}");
+        if (structDef.Params.Count == 0) w.Line("@Override");
+        w.OpenInline($"public void write(FormatWriter writer{ParameterList(structDef)}) throws {IOException}");
         WriteFields(structDef, w, f => Access(f, "this."));
         w.Close();
     }
@@ -957,6 +961,18 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     }
 
     protected override string ReadDefinition(TypeDef definition, CodeWriter w, Context context) => $"{TypeName(definition)}.read({context.Reader})";
+
+    protected override string ReadWithParameters(StructDef structDef, string arguments, CodeWriter w, Context context) =>
+        $"{TypeName(structDef)}.read({context.Reader}{arguments})";
+
+    protected override void WriteWithParameters(StructDef structDef, string value, string arguments, CodeWriter w, Context context) =>
+        w.Line($"{value}.write({context.Writer}{arguments});");
+
+    private static readonly HashSet<string> ReservedParameters = ["reader", "writer", "result", "value", "raw"];
+
+    protected override string ParameterName(string name) => Id(ReservedParameters.Contains(name) ? name + "_" : name);
+
+    protected override string ParameterType(TypeRef type) => Type(type);
 
     // ------------------------------------------------------------------ writing values
 

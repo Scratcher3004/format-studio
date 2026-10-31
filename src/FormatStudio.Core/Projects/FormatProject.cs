@@ -476,6 +476,7 @@ public sealed class FormatProject
         if (_modules.TryGetValue(module.Name, out var existing) && existing != module)
             throw new FormatDefinitionException($"Two different libraries named '{module.Name}' ({existing}, {module})");
         _modules[module.Name] = module;
+        if (module.Types.Values.Any(t => t is StructDef { Params.Count: > 0 })) NormalizeAll();
         if (alias == null) return;
         if (_dependencies.TryGetValue(alias, out var other) && other != module)
             throw new FormatDefinitionException($"The alias '{alias}' is used for both {other} and {module}");
@@ -544,6 +545,13 @@ public sealed class FormatProject
     {
         Normalize(definition);
         _types[definition.Name] = definition;
+        // `Section(a, b)` is a reference to a struct with parameters, but only once the struct is known: read again what was added before.
+        if (definition is StructDef { Params.Count: > 0 }) NormalizeAll();
+    }
+
+    private void NormalizeAll()
+    {
+        foreach (var type in _types.Values) Normalize(type);
     }
 
     /// <summary>
@@ -558,6 +566,7 @@ public sealed class FormatProject
         MapRef map => map with { Key = Normalize(map.Key), Value = Normalize(map.Value) },
         OptionalRef optional => new OptionalRef(Normalize(optional.Inner)),
         SizedRef sized => sized with { Inner = Normalize(sized.Inner) },
+        NativeRef native when Natives.Find(native.Name) == null && Find(native.Name) is StructDef => new NamedRef(native.Name, Args: native.Args),
         NativeRef native => WithTypes(native),
         _ => type,
     };
@@ -587,6 +596,7 @@ public sealed class FormatProject
         switch (definition)
         {
             case StructDef structDef:
+                foreach (var parameter in structDef.Params) parameter.Type = Normalize(parameter.Type);
                 foreach (var field in structDef.Fields) field.Type = Normalize(field.Type);
                 break;
             case VariantDef variant:

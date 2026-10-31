@@ -453,6 +453,13 @@ public class CodegenTests
                         "  - {name: extra, type: u8, if: \"kind == Color::green\"}\n  - {name: label, type: {string: utf8, length: zero}}\n" +
                         "  - {name: textLen, type: u8, computed: \"len(scores) * 2\"}\n  - {name: scores, type: \"u16[textLen / 2]\"}\n" +
                         "  - {name: tagNum, type: u8, computed: tagof(shape)}\n  - shape: Shape\n  - tail: bytes[eof]\n"),
+        ("PMode.yaml", "enum: PMode\ntype: u8\nvalues:\n  off: 0\n  on: 1\n"),
+        ("PSection.yaml", "struct: PSection\nparams: {size: u8, wide: bool, mode: PMode}\nfields:\n  - {name: items, type: \"u8[size]\"}\n" +
+                          "  - {name: extra, type: u16, if: wide}\n  - {name: tail, type: u8, if: \"mode == PMode::on\"}\n" +
+                          "  - {name: doubled, type: u16, computed: \"size * 2\"}\n  - {name: small, type: i8, if: \"size > 1 && !wide\"}\n"),
+        ("PContainer.yaml", "struct: PContainer\nfields:\n  - size: u8\n  - wide: bool\n  - first: \"PSection(size, wide, PMode::on)\"\n" +
+                            "  - second: \"PSection(size & 7, false, PMode::off)\"\n  - rest: \"PSection(2, true, PMode::off)[2]\"\n" +
+                            "  - maybe: \"PSection(1, wide, PMode::on)?\"\n"),
         ("Flagged.yaml", "struct: Flagged\nfields:\n  - packed: Packed\n  - {name: doubled, type: i32, computed: \"packed.delta * 2\"}\n" +
                          "  - {name: extra, type: u8, if: packed.enabled}\n  - {name: green, type: u16, if: \"packed.color == Color::green\"}\n" +
                          "  - {name: items, type: \"u8[packed.rest & 3]\"}\n"),

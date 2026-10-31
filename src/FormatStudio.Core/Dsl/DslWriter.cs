@@ -25,6 +25,13 @@ public static class DslWriter
                 map.AddIf("title", definition.Title);
                 map.AddIf("doc", definition.Doc);
                 map.AddIf("skipCodegen", Skip(definition.SkipCodegen));
+                if (structDef.Params.Count > 0)
+                {
+                    var parameters = new YMap();
+                    foreach (var parameter in structDef.Params) parameters.Add(parameter.Name, Type(parameter.Type));
+                    map.Add("params", parameters);
+                }
+
                 map.Add("fields", structDef.Fields.Select(f => (object?)Field(f)).ToList());
                 break;
             case EnumDef enumDef:
@@ -193,6 +200,7 @@ public static class DslWriter
                 map.Add("type", named.Name);
                 if (named.As != null) map.Add("as", named.As.ToString());
                 if (named.Tag != null) map.Add("tag", named.Tag);
+                if (named.Arguments.Count > 0) map.Add("args", named.Arguments.Cast<object?>().ToList());
                 break;
             case StringRef str:
                 map.Add("string", str.Encoding is { } encoding ? TypeExpressions.EncodingName(encoding) : "default");

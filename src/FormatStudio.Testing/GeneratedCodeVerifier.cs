@@ -21,7 +21,7 @@ public static class GeneratedCodeVerifier
 {
     /// <summary>Types whose <c>Read</c> works on its own (variants with an external tag need the tag).</summary>
     public static IEnumerable<TypeDef> StandaloneTypes(FormatProject project) => project.Types.Values
-        .Where(d => d is StructDef or BitfieldDef || d is VariantDef { Tag: not null })
+        .Where(d => d is StructDef { Params.Count: 0 } or BitfieldDef || d is VariantDef { Tag: not null })
         .OrderBy(d => d.Name, StringComparer.Ordinal);
 
     /// <summary>

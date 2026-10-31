@@ -230,6 +230,46 @@ continuation bit as in `until: "!slot.more"`). The elements must be structs, and
 (`_parent` is the struct holding the array). An external variant tag (`tag: "expression"`) whose cases have text tags
 compares strings, e.g. a recipe type name stored before the recipe id.
 
+### Struct parameters
+
+A struct can take values from the struct that uses it, for what depends on data outside it: a version, a size, a flag
+read earlier.
+
+```yaml
+struct: Section
+params: {size: u8, wide: bool, mode: Mode}   # a bool, an integer or an enum each
+fields:
+  - {name: items, type: "u8[size]"}
+  - {name: extra, type: u16, if: wide}
+  - {name: tail, type: u8, if: "mode == Mode::on"}
+```
+
+```yaml
+struct: Chunk
+fields:
+  - size: u8
+  - wide: bool
+  - first: "Section(size, wide, Mode::on)"                  # short form: Name(arguments)
+  - {name: second, type: Section, args: ["size & 7", "false", "Mode::off"]}   # mapping form: args are expressions
+  - rest: "Section(2, true, Mode::off)[3]"
+```
+
+Parameters are not on the wire. Inside the struct they are names like fields (in `if`, `computed`, lengths, tags and
+arguments for other structs), and a field can't have a parameter's name. The arguments are
+[expressions](#expressions) over the earlier fields and parameters of the struct that holds the reference, one per
+parameter in order; an integer argument has to fit the parameter's type. They are evaluated for each reference, so
+`Section(...)[3]` gives all three the same ones.
+
+Parameters can't go further than that:
+
+- Packets don't have parameters, and a struct with parameters can only be used in a struct's field (also inside an array,
+  optional, map or `sized`), not as a variant case, an alias target or a type argument of a native type.
+- The simulator needs the arguments to decode or encode one: `decode 'Section(1, false, Mode::off)'` takes constants. Fuzzing
+  and `identify` leave such structs out.
+- Generated code reads and writes them with the values as extra arguments (`Section.Read(reader, size, wide, mode)`),
+  and they don't implement `FormatSerializable`. The `netty` generator has no `CODEC` for them; the structs holding
+  them get `NettyFormat.codec` ones. Other code generators (plugins) report them as unsupported until they implement it.
+
 ### Native types
 
 A native type is one the DSL can't describe; code that comes with Format Studio reads, writes, shows and generates
@@ -253,7 +293,7 @@ implemented in .NET plugins: see [native types of your own](natives.md).
 Used by `if`, `computed`, lengths and external tags: integer and float arithmetic, `== != < <= > >=`, `&& || !`,
 `& | ^ ~ << >>`, `c ? a : b`, `a.b` (fields of a struct value), `a[i]`, `Enum::member`, `_parent`, `_root`, and the
 functions `len(x)`, `bytelen(x)` (UTF-8 byte count) and `tagof(variant)`. Conditions and lengths can only use earlier
-fields; computed fields can use any field.
+fields (and [parameters](#struct-parameters)); computed fields can use any field.
 
 ### JSON values
 

@@ -98,8 +98,8 @@ public static partial class TypeExpressions
         {
             case PrimitiveRef primitive:
                 return primitive.ToString();
-            case NamedRef { As: null, Tag: null } named:
-                return named.Name;
+            case NamedRef { As: null, Tag: null } named when named.Arguments.All(IsArgument):
+                return named.ToString();
             case StringRef { Encoding: null, Length.Kind: LengthKind.Default, Max: null }:
                 return "string";
             case BytesRef { Length.Kind: LengthKind.Default }:

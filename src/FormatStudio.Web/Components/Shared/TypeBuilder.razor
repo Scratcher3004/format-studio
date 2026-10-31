@@ -22,7 +22,7 @@
                 <PrimitivePicker Value="primitive" ValueChanged="p => Changed(p)" Label="Type" />
                 break;
             case NamedRef named:
-                <MudAutocomplete T="string" Value="named.Name" ValueChanged="n => Changed(named with { Name = n?.Trim() ?? string.Empty })"
+                <MudAutocomplete T="string" Value="named.Name" ValueChanged="n => Rename(named, n)"
                                  SearchFunc="Search" CoerceValue="true" MaxItems="50" Label="Name" Variant="Variant.Outlined"
                                  Margin="Margin.Dense" Dense="true" Style="min-width: 200px" Error="@(Find?.Invoke(named.Name) == null)"
                                  ErrorText="Unknown type" />
@@ -36,6 +36,19 @@
                             <MudSelectItem Value="@Primitives.Name(kind)">@Primitives.Name(kind)</MudSelectItem>
                         }
                     </MudSelect>
+                }
+                @if (Find?.Invoke(named.Name) is StructDef { Params.Count: > 0 } parameterized)
+                {
+                    @for (var i = 0; i < parameterized.Params.Count; i++)
+                    {
+                        var index = i;
+                        var parameter = parameterized.Params[i];
+                        <MudTextField T="string" Value="@(index < named.Arguments.Count ? named.Arguments[index] : "")"
+                                      ValueChanged="@(a => Changed(WithArgument(named, parameterized, index, a)))"
+                                      Label="@($"{parameter.Name} ({parameter.Type})")" Placeholder="expression" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      Class="mono" Style="min-width: 140px" Error="@(index >= named.Arguments.Count || string.IsNullOrWhiteSpace(named.Arguments[index]))"
+                                      ErrorText="This parameter needs an argument" />
+                    }
                 }
                 @if (Find?.Invoke(named.Name) is VariantDef variant)
                 {
@@ -316,7 +329,7 @@
     {
         try
         {
-            var type = DslReader.ReadType(text ?? "");
+            var type = Resolve(DslReader.ReadType(text ?? ""));
             _textError = null;
             return Changed(type);
         }
@@ -333,6 +346,44 @@
         : TypeNames.Where(n => n.Contains(text.Trim(), StringComparison.OrdinalIgnoreCase)));
 
     private static PrimitiveRef? ParsePrimitive(string? text) => Primitives.TryParse(text ?? "", out var primitive) ? primitive : null;
+
+    /// <summary>The reference to another definition; its arguments are those of the new target's parameters.</summary>
+    private Task Rename(NamedRef named, string? name)
+    {
+        name = name?.Trim() ?? string.Empty;
+        var renamed = named with { Name = name, Args = null };
+        return Changed(Find?.Invoke(name) is StructDef { Params.Count: > 0 } target ? renamed with { Args = DefaultArguments(target) } : renamed);
+    }
+
+    /// <summary>An argument per parameter that is valid until it is edited: false, zero or the enum's first member.</summary>
+    private List<string> DefaultArguments(StructDef target) => target.Params.Select(p => p.Type switch
+    {
+        PrimitiveRef { Kind: PrimitiveKind.Bool } => "false",
+        NamedRef enumRef when Find?.Invoke(enumRef.Name) is EnumDef { Members.Count: > 0 } enumDef => $"{enumDef.Name}::{enumDef.Members[0].Name}",
+        _ => "0",
+    }).ToList();
+
+    private static NamedRef WithArgument(NamedRef named, StructDef target, int index, string? value)
+    {
+        var args = named.Arguments.ToList();
+        while (args.Count < target.Params.Count) args.Add("");
+        args[index] = value?.Trim() ?? "";
+        return named with { Args = args };
+    }
+
+    /// <summary>
+    /// <c>Section(a, b)</c> reads as a native type until the definition is known: references to structs with parameters
+    /// become named references with arguments.
+    /// </summary>
+    private TypeRef Resolve(TypeRef type) => type switch
+    {
+        NativeRef native when Natives.Find(native.Name) == null && Find?.Invoke(native.Name) is StructDef => new NamedRef(native.Name, Args: native.Args),
+        ArrayRef array => array with { Element = Resolve(array.Element) },
+        OptionalRef optional => new OptionalRef(Resolve(optional.Inner)),
+        SizedRef sized => sized with { Inner = Resolve(sized.Inner) },
+        MapRef map => map with { Key = Resolve(map.Key), Value = Resolve(map.Value) },
+        _ => type,
+    };
 
     private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
 

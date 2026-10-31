@@ -327,7 +327,8 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         var interfaceName = !structDef.IsPacket ? options.SerializableInterface
             : structDef.TextId != null ? options.TextPacketInterface
             : options.PacketInterface;
-        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name} : {interfaceName}<{name}>");
+        // A struct with parameters can't be read without them, so it has no interface.
+        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name}" + (structDef.Params.Count > 0 ? "" : $" : {interfaceName}<{name}>"));
         if (structDef.IsPacket)
         {
             if (!structDef.HasId) throw new CodegenException("A packet needs an id");
@@ -364,7 +365,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private void ReadMethod(StructDef structDef, CodeWriter w)
     {
-        w.Open($"public static {CsName(structDef)} Read({ReaderParameter})");
+        w.Open($"public static {CsName(structDef)} Read({ReaderParameter}{ParameterList(structDef)})");
         w.Line($"var result = new {Global(structDef)}();");
         ReadFields(structDef, w, f => Access(f, "result.", structDef));
         w.Line("return result;");
@@ -418,7 +419,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private void WriteMethod(StructDef structDef, CodeWriter w, bool isClass)
     {
-        w.Open($"public {(isClass ? "" : "readonly ")}void Write({WriterParameter()})");
+        w.Open($"public {(isClass ? "" : "readonly ")}void Write({WriterParameter()}{ParameterList(structDef)})");
         WriteFields(structDef, w, f => Access(f, "this.", structDef));
         w.Close();
     }
@@ -641,6 +642,18 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     protected override string ReadDefinition(TypeDef definition, CodeWriter w, Context context) =>
         $"{Global(definition)}.Read({Pass(context.Reader)})";
+
+    protected override string ReadWithParameters(StructDef structDef, string arguments, CodeWriter w, Context context) =>
+        $"{Global(structDef)}.Read({Pass(context.Reader)}{arguments})";
+
+    protected override void WriteWithParameters(StructDef structDef, string value, string arguments, CodeWriter w, Context context) =>
+        w.Line($"{value}.Write({Pass(context.Writer)}{arguments});");
+
+    private static readonly HashSet<string> ReservedParameters = ["reader", "writer", "result", "value", "raw"];
+
+    protected override string ParameterName(string name) => Id(ReservedParameters.Contains(name) ? name + "_" : name);
+
+    protected override string ParameterType(TypeRef type) => Type(type, true);
 
     private static string NewArray(string elementType, string count)
     {

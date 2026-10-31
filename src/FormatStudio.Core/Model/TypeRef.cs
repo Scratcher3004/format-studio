@@ -160,11 +160,23 @@ public sealed record PrimitiveRef(PrimitiveKind Kind, Endian? Endian = null) : T
 
 /// <summary>
 /// A reference to a named definition. <see cref="As"/> overrides the wire encoding of an enum,
-/// <see cref="Tag"/> supplies the tag expression of a variant with an external tag.
+/// <see cref="Tag"/> supplies the tag expression of a variant with an external tag, <see cref="Args"/> are the
+/// expressions for the <see cref="StructDef.Params"/> of a struct.
 /// </summary>
-public sealed record NamedRef(string Name, PrimitiveRef? As = null, string? Tag = null) : TypeRef
+public sealed record NamedRef(string Name, PrimitiveRef? As = null, string? Tag = null, IReadOnlyList<string>? Args = null) : TypeRef
 {
-    public override string ToString() => As == null && Tag == null ? Name : $"{Name}({As}{Tag})";
+    /// <summary>The parameter arguments as written; empty without.</summary>
+    public IReadOnlyList<string> Arguments => Args ?? [];
+
+    /// <summary>A plain reference: no encoding, tag or arguments.</summary>
+    public bool IsPlain => As == null && Tag == null && Arguments.Count == 0;
+
+    public bool Equals(NamedRef? other) =>
+        other != null && Name == other.Name && As == other.As && Tag == other.Tag && Arguments.SequenceEqual(other.Arguments);
+
+    public override int GetHashCode() => Arguments.Aggregate(HashCode.Combine(Name, As, Tag), HashCode.Combine);
+
+    public override string ToString() => Arguments.Count > 0 ? $"{Name}({string.Join(", ", Arguments)})" : As == null && Tag == null ? Name : $"{Name}({As}{Tag})";
 }
 
 public enum LengthKind

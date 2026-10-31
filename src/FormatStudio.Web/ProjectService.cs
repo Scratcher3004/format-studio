@@ -85,9 +85,12 @@ public sealed class ProjectService
         return (definition, diagnostics);
     }
 
-    /// <summary>Decodes bytes as a definition that is still being edited, with the rest of the project as it is.</summary>
-    public DecodeResult Preview(TypeDef draft, byte[] bytes) =>
-        new Codec(Project!.With(draft)).Decode(new NamedRef(draft.Name), bytes);
+    /// <summary>
+    /// Decodes bytes as a definition that is still being edited, with the rest of the project as it is. A struct with
+    /// parameters needs <paramref name="arguments"/> (constant expressions, one per parameter).
+    /// </summary>
+    public DecodeResult Preview(TypeDef draft, byte[] bytes, IReadOnlyList<string>? arguments = null) =>
+        new Codec(Project!.With(draft)).Decode(new NamedRef(draft.Name, Args: arguments), bytes);
 
     /// <summary>Writes the text to the definition's file (or to <paramref name="file"/>) and reloads.</summary>
     public string Save(TypeDef original, string text, string? file = null)

@@ -210,19 +210,44 @@ public sealed class Validator
     private void CheckStruct(StructDef structDef)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
-        var all = structDef.Fields.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+        CheckParams(structDef);
+        foreach (var parameter in structDef.Params) names.Add(parameter.Name);
+        var all = structDef.Fields.Select(f => f.Name).Concat(structDef.Params.Select(p => p.Name)).ToHashSet(StringComparer.Ordinal);
         foreach (var field in structDef.Fields)
         {
             var path = $"{structDef.Name}.{field.Name}";
             var source = field.Source ?? structDef.Source;
-            if (!names.Add(field.Name)) _diagnostics.Error($"Duplicate field '{field.Name}'", source, path);
+            if (!names.Add(field.Name)) _diagnostics.Error(structDef.Params.Any(p => p.Name == field.Name)
+                ? $"The field '{field.Name}' has the name of a parameter" : $"Duplicate field '{field.Name}'", source, path);
 
             // Conditions and lengths are evaluated while reading, so they can only use earlier fields.
             CheckExpression(field.If, names, field.Name, source, path, "if");
             CheckExpression(field.Computed, all, null, source, path, "computed");
+            _arguments = (names, field.Name);
             CheckType(field.Type, source, path, names);
+            _arguments = null;
             if (field.Const != null && field.If != null)
                 _diagnostics.Warning("A conditional const field", source, path);
+        }
+    }
+
+    /// <summary>The fields (and parameters) before the field being checked, for the arguments of structs with parameters in its type.</summary>
+    private (IReadOnlySet<string> Known, string Self)? _arguments;
+
+    private void CheckParams(StructDef structDef)
+    {
+        if (structDef.Params.Count == 0) return;
+        if (structDef.IsPacket) _diagnostics.Error($"Packet {structDef.Name} can't have parameters: nothing passes them to a packet", structDef.Source);
+        foreach (var parameter in structDef.Params)
+        {
+            var path = $"{structDef.Name}.{parameter.Name}";
+            var ok = parameter.Type switch
+            {
+                PrimitiveRef primitive => primitive.Kind == PrimitiveKind.Bool || Primitives.IsInteger(primitive.Kind),
+                NamedRef { IsPlain: true } named => _project.Find(named.Name) is EnumDef,
+                _ => false,
+            };
+            if (!ok) _diagnostics.Error($"Parameter {parameter.Name} is of {parameter.Type}; a parameter is a bool, an integer or an enum", structDef.Source, path);
         }
     }
 
@@ -261,6 +286,32 @@ public sealed class Validator
         _ => [],
     };
 
+    private void CheckArguments(NamedRef named, TypeDef target, SourceLocation? source, string path)
+    {
+        var parameters = (target as StructDef)?.Params ?? [];
+        if (named.Arguments.Count == 0 && parameters.Count == 0) return;
+        if (parameters.Count == 0)
+        {
+            _diagnostics.Error($"{target.Kind} {target.Name} has no parameters, but the reference gives arguments", source, path);
+            return;
+        }
+
+        if (named.Arguments.Count != parameters.Count)
+        {
+            _diagnostics.Error($"Struct {target.Name} takes {parameters.Count} argument(s) ({string.Join(", ", parameters.Select(p => p.Name))}), not {named.Arguments.Count}",
+                source, path);
+            return;
+        }
+
+        if (_arguments is not var (known, self))
+        {
+            _diagnostics.Error($"Struct {target.Name} has parameters, so it can only be used in a struct field", source, path);
+            return;
+        }
+
+        foreach (var argument in named.Arguments) CheckExpression(argument, known, self, source, path, "argument");
+    }
+
     /// <param name="earlier">Fields usable in length and tag expressions, or null outside structs.</param>
     private void CheckType(TypeRef type, SourceLocation? source, string path, IReadOnlySet<string>? earlier)
     {
@@ -291,6 +342,7 @@ public sealed class Validator
                     _diagnostics.Error($"Variant {target.Name} has no tag of its own; the use site needs 'tag'", source, path);
                 }
 
+                CheckArguments(named, target, source, path);
                 break;
             case ArrayRef { Length.Kind: LengthKind.Until } array:
                 CheckUntil(array, source, path);

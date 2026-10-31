@@ -84,6 +84,22 @@
                     <MudText Typo="Typo.body2">@Status</MudText>
                 }
             </MudStack>
+            @if (Parameters is { Count: > 0 } parameters)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3">Parameters</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary mb-1">
+                    The struct takes these from the struct using it; give the values the sample was written with (a number, true or false, or Enum::member).
+                </MudText>
+                <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="2">
+                    @foreach (var parameter in parameters)
+                    {
+                        var current = parameter;
+                        <MudTextField T="string" Value="@ArgumentOf(current)" ValueChanged="@(v => SetArgument(current, v))" Label="@($"{current.Name} ({current.Type})")"
+                                      Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono" Style="min-width: 140px; max-width: 200px"
+                                      @key="current.Name" />
+                    }
+                </MudStack>
+            }
             @if (_sampleError != null)
             {
                 <MudAlert Severity="MudBlazor.Severity.Error" Dense="true" Class="mt-2">@_sampleError</MudAlert>
@@ -162,6 +178,30 @@
     private string? _decodeError;
     private DecodeResult? _result;
     private SpanNode? _selected;
+
+    /// <summary>The values given for the parameters of a struct being edited, by parameter name.</summary>
+    private readonly Dictionary<string, string> _arguments = new(StringComparer.Ordinal);
+
+    /// <summary>The parameters of the struct being edited; null for other definitions and packets.</summary>
+    private IReadOnlyList<ParamDef>? Parameters => _decodable is StructDef { IsPacket: false, Params.Count: > 0 } structDef ? structDef.Params : null;
+
+    private string ArgumentOf(ParamDef parameter) => _arguments.TryGetValue(parameter.Name, out var value) ? value : DefaultArgument(parameter);
+
+    /// <summary>A valid value to start with: false, zero or the enum's first member.</summary>
+    private string DefaultArgument(ParamDef parameter) => parameter.Type switch
+    {
+        PrimitiveRef { Kind: PrimitiveKind.Bool } => "false",
+        NamedRef named when Find(named.Name) is EnumDef { Members.Count: > 0 } enumDef => $"{enumDef.Name}::{enumDef.Members[0].Name}",
+        _ => "0",
+    };
+
+    private void SetArgument(ParamDef parameter, string? value)
+    {
+        _arguments[parameter.Name] = value?.Trim() ?? "";
+        Decode();
+    }
+
+    private IReadOnlyList<string>? ArgumentList() => Parameters?.Select(ArgumentOf).ToList();
 
     private IReadOnlyList<string> TypeNames
     {
@@ -284,7 +324,7 @@
         _sample = _bytes[Math.Min(_skip, _bytes.Length)..];
         try
         {
-            _result = Projects.Preview(_decodable, _sample);
+            _result = Projects.Preview(_decodable, _sample, ArgumentList());
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {

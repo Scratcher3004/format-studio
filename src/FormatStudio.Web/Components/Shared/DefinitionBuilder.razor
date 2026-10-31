@@ -43,6 +43,29 @@
 @switch (Definition)
 {
     case StructDef structDef:
+        @if (!structDef.IsPacket)
+        {
+            <MudTooltip Text="Values the struct using this one passes in (a version, a size, a flag): the struct's expressions use them like fields">
+                <MudText Typo="Typo.subtitle2" Class="mb-1">Parameters (@structDef.Params.Count)</MudText>
+            </MudTooltip>
+            @for (var i = 0; i < structDef.Params.Count; i++)
+            {
+                var index = i;
+                var parameter = structDef.Params[i];
+                <div class="builder-row mb-2" @key="parameter">
+                    <MudTextField T="string" Value="parameter.Name" ValueChanged="n => Set(() => parameter.Name = n?.Trim() ?? string.Empty)" Label="Name"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono" Style="min-width: 160px; max-width: 200px"
+                                  Error="@(!TypeExpressions.IsIdentifier(parameter.Name))" ErrorText="A name is [A-Za-z_][A-Za-z0-9_]*" />
+                    <TypeBuilder Value="parameter.Type" ValueChanged="t => Set(() => parameter.Type = t)" Label="Type (bool, integer or enum)" TypeNames="TypeNames"
+                                 Find="Find" Natives="@Natives" />
+                    <RowButtons Index="index" Count="structDef.Params.Count" Moved="d => Set(() => Move(structDef.Params, index, d))"
+                                Removed="() => Set(() => structDef.Params.RemoveAt(index))" />
+                </div>
+            }
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" Class="mb-3" OnClick="() => Set(() => AddParameter(structDef))">
+                Add parameter
+            </MudButton>
+        }
         <MudText Typo="Typo.subtitle2" Class="mb-1">Fields (@structDef.Fields.Count)</MudText>
         @for (var i = 0; i < structDef.Fields.Count; i++)
         {
@@ -199,6 +222,13 @@
         variantCase.TagMember ?? (variantCase.TagValue is { } tag ? YamlValues.FormatInteger(tag, variantCase.TagBase) : null);
 
     /// <summary>Switches a packet between an integer and a text id, keeping the id where it converts.</summary>
+    private static void AddParameter(StructDef structDef)
+    {
+        var number = structDef.Params.Count + 1;
+        while (structDef.Params.Any(p => p.Name == $"param{number}") || structDef.Fields.Any(f => f.Name == $"param{number}")) number++;
+        structDef.Params.Add(new ParamDef { Name = $"param{number}", Type = new PrimitiveRef(PrimitiveKind.U8) });
+    }
+
     private static void SetTextId(StructDef packet, bool text)
     {
         if (text)

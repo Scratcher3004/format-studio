@@ -479,7 +479,7 @@ public sealed class Codec(FormatProject project)
                 case StructDef structDef:
                 {
                     var obj = new JsonObject();
-                    var structScope = new StructScope(context, structDef, obj, scope);
+                    var structScope = new StructScope(context, structDef, obj, scope, context.Arguments(named, structDef, scope));
                     foreach (var field in structDef.Fields)
                     {
                         var fieldPath = path == "$" ? field.Name : $"{path}.{field.Name}";
@@ -882,7 +882,7 @@ public sealed class Codec(FormatProject project)
                 case StructDef structDef:
                 {
                     var obj = value as JsonObject ?? throw Error($"Expected an object for {structDef.Name}, got {Show(value)}");
-                    var structScope = new StructScope(context, structDef, obj, scope);
+                    var structScope = new StructScope(context, structDef, obj, scope, context.Arguments(named, structDef, scope));
                     foreach (var key in obj.Select(pair => pair.Key).Where(key => structDef.Fields.All(f => f.Name != key)))
                         diagnostics.Warning($"Unknown field '{key}' in {structDef.Name}", path: path);
                     foreach (var field in structDef.Fields)

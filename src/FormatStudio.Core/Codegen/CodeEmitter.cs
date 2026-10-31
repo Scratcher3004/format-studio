@@ -509,7 +509,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     protected void ReadFields(StructDef structDef, CodeWriter w, Func<FieldDef, string> access)
     {
         var known = new Dictionary<string, FieldDef>(StringComparer.Ordinal);
-        var resolve = ReadScope(known, access);
+        var resolve = WithParameters(structDef, ReadScope(known, access));
         foreach (var field in structDef.Fields)
         {
             var context = new Context { Field = field, Resolve = resolve };
@@ -533,7 +533,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     protected void WriteFields(StructDef structDef, CodeWriter w, Func<FieldDef, string> access)
     {
         var computedDone = new HashSet<string>(StringComparer.Ordinal);
-        var resolve = WriteScope(structDef, computedDone, access);
+        var resolve = WithParameters(structDef, WriteScope(structDef, computedDone, access));
         var context = new Context { Resolve = resolve };
         foreach (var field in structDef.Fields.Where(f => f.Computed != null))
         {
@@ -634,6 +634,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                     AliasDef alias when !IsExcluded(named.Name) => Read(alias.Target, w, context),
                     EnumDef enumDef => ReadEnum(named, enumDef, w, context),
                     VariantDef variant when named.Tag != null => ReadTaggedVariant(named, variant, w, context),
+                    StructDef { Params.Count: > 0 } structDef => ReadWithParameters(structDef, ArgumentList(named, structDef, w, context), w, context),
                     var definition => ReadDefinition(definition, w, context),
                 };
             default:
@@ -810,6 +811,9 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                     case VariantDef variant when named.Tag != null:
                         WriteTaggedVariant(named, variant, value, w, context);
                         break;
+                    case StructDef { Params.Count: > 0 } structDef:
+                        WriteWithParameters(structDef, value, ArgumentList(named, structDef, w, context), w, context);
+                        break;
                     case var definition:
                         WriteDefinition(definition, value, w, context);
                         break;
@@ -839,6 +843,62 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
 
     /// <summary>A struct, bit field, variant with its own tag, or an excluded alias: usually a call of the value's write method.</summary>
     protected abstract void WriteDefinition(TypeDef definition, string value, CodeWriter w, Context context);
+
+    // ------------------------------------------------------------------ struct parameters
+
+    // Generators that don't override these report the structs with parameters as unsupported.
+
+    /// <summary>The name of a struct's parameter in generated code (a parameter of its read and write methods).</summary>
+    protected virtual string ParameterName(string name) => throw NoParameters();
+
+    /// <summary>The type of a struct's parameter in generated code: that of a field of the same type.</summary>
+    protected virtual string ParameterType(TypeRef type) => throw NoParameters();
+
+    /// <summary>
+    /// A struct with parameters: a call of its read method with the <paramref name="arguments"/> (locals, each led by a comma)
+    /// after the reader.
+    /// </summary>
+    protected virtual string ReadWithParameters(StructDef structDef, string arguments, CodeWriter w, Context context) => throw NoParameters();
+
+    /// <summary>A struct with parameters: a call of the value's write method with the <paramref name="arguments"/> after the writer.</summary>
+    protected virtual void WriteWithParameters(StructDef structDef, string value, string arguments, CodeWriter w, Context context) => throw NoParameters();
+
+    private CodegenException NoParameters() => new($"{Generator} doesn't support structs with parameters");
+
+    /// <summary>The parameters a struct's read and write methods take after the reader or writer, each led by a comma.</summary>
+    protected string ParameterList(StructDef structDef) =>
+        string.Concat(structDef.Params.Select(p => $", {ParameterType(p.Type)} {ParameterName(p.Name)}"));
+
+    /// <summary>
+    /// The arguments of a reference to a struct with parameters, each led by a comma: the expressions calculated into locals
+    /// of the parameter's type first. Empty for other definitions.
+    /// </summary>
+    protected string ArgumentList(NamedRef named, TypeDef definition, CodeWriter w, Context context)
+    {
+        if (definition is not StructDef { Params.Count: > 0 } structDef)
+            return named.Arguments.Count == 0 ? "" : throw new CodegenException($"{definition.Name} has no parameters, but {named} gives arguments");
+        if (named.Arguments.Count != structDef.Params.Count)
+            throw new CodegenException($"{structDef.Name} takes {structDef.Params.Count} argument(s) ({string.Join(", ", structDef.Params.Select(p => p.Name))}), not {named.Arguments.Count}");
+        var list = new System.Text.StringBuilder();
+        for (var i = 0; i < structDef.Params.Count; i++)
+        {
+            var parameter = structDef.Params[i];
+            var code = Expression(named.Arguments[i], context, out var kind);
+            var local = Temp("arg");
+            DeclareComputed(new FieldDef { Name = parameter.Name, Type = parameter.Type }, local, code, kind, w);
+            list.Append(", ").Append(local);
+        }
+
+        return list.ToString();
+    }
+
+    /// <summary>The names of a struct's expressions, after its fields: its parameters.</summary>
+    private Func<string, Value?> WithParameters(StructDef structDef, Func<string, Value?> fields) =>
+        structDef.Params.Count == 0
+            ? fields
+            : name => fields(name) ?? (structDef.Params.FirstOrDefault(p => p.Name == name) is { } parameter
+                ? FieldValue(ParameterName(parameter.Name), parameter.Type, false)
+                : null);
 
     /// <summary>A writer as an argument of a call (<c>{{pass-writer}}</c> in native templates), e.g. by reference.</summary>
     protected virtual string PassWriter(string writer) => writer;

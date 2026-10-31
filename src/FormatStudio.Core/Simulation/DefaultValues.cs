@@ -94,7 +94,7 @@ public sealed class DefaultValues
             case AliasDef alias:
                 return Generate(alias.Target, field, scope, depth);
             case StructDef structDef:
-                return Struct(structDef, scope, depth);
+                return Struct(structDef, scope, depth, _context.Arguments(named, structDef, scope));
             case EnumDef enumDef:
                 return enumDef.Members.Count == 0 ? JsonValue.Create(0) : JsonValue.Create(enumDef.Members[0].Name);
             case VariantDef variant:
@@ -137,10 +137,10 @@ public sealed class DefaultValues
         }
     }
 
-    private JsonObject Struct(StructDef structDef, StructScope? parent, int depth)
+    private JsonObject Struct(StructDef structDef, StructScope? parent, int depth, IReadOnlyDictionary<string, object?>? arguments = null)
     {
         var obj = new JsonObject();
-        var scope = new StructScope(_context, structDef, obj, parent);
+        var scope = new StructScope(_context, structDef, obj, parent, arguments);
         foreach (var field in structDef.Fields)
         {
             if (field.Const != null || field.Computed != null) continue;

@@ -362,6 +362,7 @@ public sealed class LibraryLoader
                 switch (definition)
                 {
                     case StructDef structDef:
+                        foreach (var parameter in structDef.Params) parameter.Type = Type(parameter.Type);
                         foreach (var field in structDef.Fields)
                         {
                             field.Type = Type(field.Type);
@@ -448,7 +449,8 @@ public sealed class LibraryLoader
         private TypeRef Type(TypeRef type) => type switch
         {
             PrimitiveRef primitive => Primitive(primitive),
-            NamedRef named => new NamedRef(Name(named.Name), named.As == null ? null : Primitive(named.As), Expression(named.Tag)),
+            NamedRef named => new NamedRef(Name(named.Name), named.As == null ? null : Primitive(named.As), Expression(named.Tag),
+                named.Args == null ? null : named.Args.Select(a => Expression(a)!).ToList()),
             StringRef str => str with
             {
                 Encoding = str.Encoding ?? (Inherits("string") ? null : _defaults.String), Length = Length(str.Length),

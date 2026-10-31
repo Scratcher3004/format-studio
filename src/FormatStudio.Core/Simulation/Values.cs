@@ -108,13 +108,18 @@ internal sealed class StructScope : IExprScope
     private readonly ValueContext _context;
     private readonly HashSet<string> _computing = [];
 
-    public StructScope(ValueContext context, StructDef definition, JsonObject value, StructScope? parent)
+    public StructScope(ValueContext context, StructDef definition, JsonObject value, StructScope? parent,
+        IReadOnlyDictionary<string, object?>? arguments = null)
     {
         _context = context;
         Definition = definition;
         Value = value;
         Parent = parent;
+        Arguments = arguments;
     }
+
+    /// <summary>The values of the struct's parameters; null for a struct without.</summary>
+    public IReadOnlyDictionary<string, object?>? Arguments { get; }
 
     public StructDef Definition { get; }
     public JsonObject Value { get; }
@@ -133,6 +138,8 @@ internal sealed class StructScope : IExprScope
                 value = Root;
                 return true;
         }
+
+        if (Arguments != null && Arguments.TryGetValue(name, out value)) return true;
 
         var field = Definition.Fields.FirstOrDefault(f => f.Name == name);
         if (field == null) return false;
@@ -178,6 +185,43 @@ internal sealed class ValueContext
     /// <summary>When encoding, computed fields are calculated from the other fields instead of read from the value.</summary>
     public bool EvaluateComputed { get; }
     public ExprEvaluator Evaluator { get; }
+
+    /// <summary>
+    /// The values for the parameters of <paramref name="structDef"/>: the arguments of the reference evaluated in the scope
+    /// of the struct holding it (an empty scope at the top, where only constants work). Null for a struct without parameters.
+    /// </summary>
+    public IReadOnlyDictionary<string, object?>? Arguments(NamedRef named, StructDef structDef, StructScope? scope)
+    {
+        if (structDef.Params.Count == 0)
+        {
+            if (named.Arguments.Count > 0) throw new ExprException($"{structDef.Name} has no parameters");
+            return null;
+        }
+
+        if (named.Arguments.Count != structDef.Params.Count)
+        {
+            throw new ExprException($"{structDef.Name} takes {structDef.Params.Count} argument(s) ({string.Join(", ", structDef.Params.Select(p => p.Name))}), "
+                                   + (named.Arguments.Count == 0 ? "none given" : $"{named.Arguments.Count} given"));
+        }
+
+        IExprScope where = scope ?? (IExprScope)new DictionaryScope([]);
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        for (var i = 0; i < structDef.Params.Count; i++)
+        {
+            var parameter = structDef.Params[i];
+            var value = Evaluator.Evaluate(Expr.Parse(named.Arguments[i]), where);
+            if (Project.Unalias(parameter.Type) is PrimitiveRef primitive && value is decimal number)
+            {
+                if (primitive.Kind == PrimitiveKind.Bool) value = number != 0;
+                else if (Primitives.Range(primitive.Kind) is var (min, max) && (number < min || number > max))
+                    throw new ExprException($"The argument {named.Arguments[i]} of {structDef.Name}.{parameter.Name} is {number}, which doesn't fit {primitive}");
+            }
+
+            result[parameter.Name] = value;
+        }
+
+        return result;
+    }
 
     public object? ToExprValue(JsonNode? node, TypeRef type, StructScope? parent)
     {

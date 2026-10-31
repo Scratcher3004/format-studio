@@ -53,7 +53,7 @@ public class NettyGeneratorTests
         var output = CodeGeneration.Generate(project, target);
         Assert.Empty(Errors(output));
         var types = project.Types.Values
-            .Where(d => d is StructDef or EnumDef or BitfieldDef || d is VariantDef { Tag: not null })
+            .Where(d => d is StructDef { Params.Count: 0 } or EnumDef or BitfieldDef || d is VariantDef { Tag: not null })
             .Select(d => d.Name)
             .Where(name => output.FileOf(name) != null)
             .Order(StringComparer.Ordinal)
@@ -217,6 +217,22 @@ public class NettyGeneratorTests
     public void PayloadsMatchTheSimulator()
     {
         var failures = CheckAgainstSimulator(Project(Payloads), Target(), 20);
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+    }
+
+    /// <summary>A struct with parameters has no codec of its own; the struct passing them has a manual one.</summary>
+    [Fact]
+    public void StructsWithParametersAreReadByTheStructsHoldingThem()
+    {
+        var project = Project(
+            ("types/Section.yaml", "struct: Section\nparams: {size: u8}\nfields:\n  - {name: items, type: \"u8[size]\"}\n"),
+            ("types/Holder.yaml", "struct: Holder\nfields:\n  - size: u8\n  - section: \"Section(size)\"\n"));
+        var output = CodeGeneration.Generate(project, Target());
+        Assert.Empty(Errors(output));
+        Assert.DoesNotContain("CODEC", output.FileOf("Section")!.Content);
+        Assert.Contains("NettyFormat.codec(Holder::read, Holder::write)", output.FileOf("Holder")!.Content);
+        Assert.NotEmpty(Errors(CodeGeneration.Generate(project, Target("composite"))));
+        var failures = CheckAgainstSimulator(project, Target(), 20);
         Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
     }
 
