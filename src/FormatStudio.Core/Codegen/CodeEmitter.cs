@@ -103,6 +103,15 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// <summary>The namespace or package of the runtime (<c>{{runtime}}</c>).</summary>
     protected abstract string RuntimeNamespace { get; }
 
+    /// <summary>The reader type of the runtime (<c>{{reader-type}}</c> in runtime files of native types); empty when the target has none.</summary>
+    protected virtual string ReaderTypeName => "";
+
+    /// <summary>The writer type of the runtime (<c>{{writer-type}}</c>).</summary>
+    protected virtual string WriterTypeName => "";
+
+    /// <summary>The exception type for malformed data (<c>{{exception-type}}</c>).</summary>
+    protected virtual string ExceptionTypeName => "";
+
     /// <summary>The path of a runtime file of a native type inside the output folder.</summary>
     protected abstract string NativeFilePath(string fileName);
 
@@ -299,6 +308,9 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         {
             ["namespace"] = NativeNamespace,
             ["runtime"] = RuntimeNamespace,
+            ["reader-type"] = ReaderTypeName,
+            ["writer-type"] = WriterTypeName,
+            ["exception-type"] = ExceptionTypeName,
         };
         if (args != null) AddTypeArguments(template, args, all, w, context);
         return NativeTypes.Fill(template, args, all);

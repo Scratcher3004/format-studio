@@ -125,6 +125,7 @@ public sealed record BoundNative(INativeType Type, NativeArguments Args);
 /// <item><c>{{reader}}</c>, <c>{{writer}}</c>: the reader or writer variable; <c>{{value}}</c>: the value to write.</item>
 /// <item><c>{{pass-reader}}</c>, <c>{{pass-writer}}</c>: the variable as a method argument (<c>ref reader</c> for C# spans).</item>
 /// <item><c>{{namespace}}</c>: the namespace (C#) or package (Java) of the <see cref="Files"/>; <c>{{runtime}}</c>: the runtime's.</item>
+/// <item><c>{{reader-type}}</c>, <c>{{writer-type}}</c>, <c>{{exception-type}}</c>: the runtime's reader, writer and exception types (C#; in runtime <see cref="Files"/>).</item>
 /// <item><c>{{parameter}}</c>: an argument as written; <c>{{parameter:pascal}}</c> in PascalCase (<c>java-network</c> → <c>JavaNetwork</c>).</item>
 /// <item>For a type parameter <c>T</c>: <c>{{T:type}}</c>, the type of its values in the target language; <c>{{T:read}}</c>
 /// and <c>{{T:write}}</c>, a function that reads a value from a reader, or writes one to a writer (see the generator's

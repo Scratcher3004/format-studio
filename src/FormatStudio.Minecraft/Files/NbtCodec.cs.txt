@@ -24,27 +24,27 @@ public static class NbtCodec
     private static ReadOnlySpan<byte> EmptyBedrockNetwork => [0x0A, 0x00, 0x00];
 
     /// <summary>Reads one NBT tag (big endian, named root) and returns its raw bytes.</summary>
-    public static byte[] ReadJava(ref FormatReader reader) => Read(ref reader, Layout.Java, true);
+    public static byte[] ReadJava(ref {{reader-type}} reader) => Read(ref reader, Layout.Java, true);
 
     /// <summary>Reads one NBT tag (big endian, unnamed root) and returns its raw bytes.</summary>
-    public static byte[] ReadJavaNetwork(ref FormatReader reader) => Read(ref reader, Layout.Java, false);
+    public static byte[] ReadJavaNetwork(ref {{reader-type}} reader) => Read(ref reader, Layout.Java, false);
 
     /// <summary>Reads one NBT tag (little endian, named root) and returns its raw bytes.</summary>
-    public static byte[] ReadBedrock(ref FormatReader reader) => Read(ref reader, Layout.Bedrock, true);
+    public static byte[] ReadBedrock(ref {{reader-type}} reader) => Read(ref reader, Layout.Bedrock, true);
 
     /// <summary>Reads one NBT tag (little endian with varints, named root) and returns its raw bytes.</summary>
-    public static byte[] ReadBedrockNetwork(ref FormatReader reader) => Read(ref reader, Layout.BedrockNetwork, true);
+    public static byte[] ReadBedrockNetwork(ref {{reader-type}} reader) => Read(ref reader, Layout.BedrockNetwork, true);
 
     // The write methods take the raw bytes as read above; null writes an empty compound.
-    public static void WriteJava(ref FormatWriter writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyJava);
+    public static void WriteJava(ref {{writer-type}} writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyJava);
 
-    public static void WriteJavaNetwork(ref FormatWriter writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyJavaNetwork);
+    public static void WriteJavaNetwork(ref {{writer-type}} writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyJavaNetwork);
 
-    public static void WriteBedrock(ref FormatWriter writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyBedrock);
+    public static void WriteBedrock(ref {{writer-type}} writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyBedrock);
 
-    public static void WriteBedrockNetwork(ref FormatWriter writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyBedrockNetwork);
+    public static void WriteBedrockNetwork(ref {{writer-type}} writer, byte[]? raw) => writer.WriteBytes(raw ?? EmptyBedrockNetwork);
 
-    private static byte[] Read(ref FormatReader reader, Layout layout, bool named)
+    private static byte[] Read(ref {{reader-type}} reader, Layout layout, bool named)
     {
         var start = reader.Position;
         var type = reader.ReadU8();
@@ -57,23 +57,23 @@ public static class NbtCodec
         return reader.ReadSince(start);
     }
 
-    private static void SkipString(ref FormatReader reader, Layout layout) => reader.Skip(layout switch
+    private static void SkipString(ref {{reader-type}} reader, Layout layout) => reader.Skip(layout switch
     {
         Layout.Java => reader.ReadU16BE(),
         Layout.Bedrock => reader.ReadU16LE(),
         _ => reader.CheckCount(reader.ReadVarUInt32(), 1),
     });
 
-    private static int ReadLength(ref FormatReader reader, Layout layout, int elementSize) => reader.CheckCount(layout switch
+    private static int ReadLength(ref {{reader-type}} reader, Layout layout, int elementSize) => reader.CheckCount(layout switch
     {
         Layout.Java => reader.ReadI32BE(),
         Layout.Bedrock => reader.ReadI32LE(),
         _ => reader.ReadZigZag32(),
     }, elementSize);
 
-    private static void SkipPayload(ref FormatReader reader, Layout layout, byte type, int depth)
+    private static void SkipPayload(ref {{reader-type}} reader, Layout layout, byte type, int depth)
     {
-        if (depth > MaxDepth) throw new FormatDataException("NBT nested too deeply");
+        if (depth > MaxDepth) throw new {{exception-type}}("NBT nested too deeply");
         var network = layout == Layout.BedrockNetwork;
         switch (type)
         {
@@ -109,7 +109,7 @@ public static class NbtCodec
                 for (var i = 0; i < longs; i++) SkipPayload(ref reader, layout, 4, depth + 1);
                 break;
             default:
-                throw new FormatDataException($"Unknown NBT tag type {type} at offset {reader.Position - 1}");
+                throw new {{exception-type}}($"Unknown NBT tag type {type} at offset {reader.Position - 1}");
         }
     }
 }

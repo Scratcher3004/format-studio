@@ -47,6 +47,12 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     protected override string RuntimeNamespace => options.RuntimeNamespace;
 
+    protected override string ReaderTypeName => options.ReaderType;
+
+    protected override string WriterTypeName => options.WriterType;
+
+    protected override string ExceptionTypeName => options.ExceptionType;
+
     protected override string NativeFilePath(string fileName) => $"Natives/{fileName}";
 
     protected override void Finish()

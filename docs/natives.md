@@ -42,7 +42,7 @@ takes `codec`, an expression of the type's codec; `read` and `write` can then be
 
 Arguments are completed as for `nbt`: from the reference, then `defaults.rgb` in the project, then the parameter's
 default. The templates take the placeholders described in [code generation](codegen.md#native-types): `{{reader}}`,
-`{{writer}}`, `{{value}}`, `{{namespace}}`, `{{runtime}}` and the arguments by name (`{{order}}`,
+`{{writer}}`, `{{value}}`, `{{namespace}}`, `{{runtime}}`, `{{reader-type}}`, `{{writer-type}}`, `{{exception-type}}` (C# runtime files) and the arguments by name (`{{order}}`,
 `{{order:pascal}}`). A generator the declaration has no `codegen` for asks the plugin class (`Codegen(generator)`).
 
 Two native types can't have the same name, also not one from the `minecraft` library or another library, and no definition can be
