@@ -2,7 +2,7 @@
 
 A project's test cases pin down how values and bytes of its types look: a value with its known encoding, bytes from a
 capture, a whole packet with its id, input that must be rejected, random values that must round-trip. `format-studio test` runs them against the simulator
-and, with `--target`, against the generated C# and Java; the web UI's Tests page lists, runs and edits them, and CI can read
+and, with `--target`, against the generated C#, Java and C; the web UI's Tests page lists, runs and edits them, and CI can read
 the results as JUnit XML.
 
 ## Test files
@@ -178,8 +178,9 @@ page, or on its page once its edits are saved), and **Accept all actual** on the
 
 `format-studio test --target csharp` runs the cases once more against the code a codegen target generates: the
 project's target of that name, else its first with that generator, else the generator's defaults. The code is compiled
-(C# with Roslyn against FormatStudio.Runtime, Java with a JDK: `FORMAT_STUDIO_JDK`, `JAVA_HOME` or the PATH), and in one
-run, for Java one JVM, it reads the bytes of each case and writes them back:
+(C# with Roslyn against FormatStudio.Runtime, Java with a JDK: `FORMAT_STUDIO_JDK`, `JAVA_HOME` or the PATH, C with a
+C compiler: `FORMAT_STUDIO_CC`, `CC` or `cc`, `gcc` or `clang` on the PATH), and in one
+run, for Java one JVM and for C one process, it reads the bytes of each case and writes them back:
 
 - the case's bytes (as many as `consumed` says), else those the simulator encodes its value to, must come back the same;
 - a case that must fail to decode must make the generated code throw;
@@ -218,7 +219,8 @@ public void Case(string id)
 }
 ```
 
-A target is compiled once, when its first case runs. Without a JDK the Java cases are skipped; code that doesn't
+A target is compiled once, when its first case runs. Without a JDK the Java cases are skipped, and without a C
+compiler the C cases; code that doesn't
 compile fails each of the target's cases with the compiler's errors.
 
 ## Running tests
@@ -233,7 +235,7 @@ format-studio test [--filter <glob>] [--tag <tag>] [--type <type>] [--file <glob
   differ the offset and both byte strings). `--format junit` writes one `testsuite` per suite.
 - `--update` first accepts what the failed cases (of the filters) give, as above; the report is of the cases after it.
 - `--target` (may be given several times) runs the cases against generated code as well, [above](#generated-code).
-  Code that doesn't compile, or a Java target without a JDK, is an error of the run.
+  Code that doesn't compile, or a Java target without a JDK or a C target without a compiler, is an error of the run.
 - `--output` writes the report to a file and prints the text summary to the console, e.g. for CI:
   `format-studio test --format junit --output test-results.xml`.
 - The exit code is 1 when a case fails or the project has errors, so CI needs no `validate` or `roundtrip` step

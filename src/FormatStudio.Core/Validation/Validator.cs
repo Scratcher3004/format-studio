@@ -411,7 +411,7 @@ public sealed class Validator
     };
 
     /// <summary>The built-in generators, which write UTF-8, ASCII and Latin-1 strings.</summary>
-    private static readonly string[] Utf8Generators = ["csharp", "csharp-stream", "java-stream"];
+    private static readonly string[] Utf8Generators = ["csharp", "csharp-stream", "java-stream", "c"];
 
     private void CheckString(StringRef str, SourceLocation? source, string path, IReadOnlySet<string>? earlier)
     {

@@ -7,12 +7,12 @@ using FormatStudio.Testing;
 namespace FormatStudio.Tests;
 
 /// <summary>
-/// Test cases against generated C# and Java (<c>test --target</c>, <see cref="ProjectSuite"/>). The Java runs are skipped
-/// without a JDK.
+/// Test cases against generated C#, Java and C (<c>test --target</c>, <see cref="ProjectSuite"/>). The Java runs are skipped
+/// without a JDK, the C runs without a C compiler.
 /// </summary>
 public class TargetRunnerTests
 {
-    public static TheoryData<string> Generators => ["csharp", "csharp-stream", "java-stream"];
+    public static TheoryData<string> Generators => ["csharp", "csharp-stream", "java-stream", "c"];
 
     /// <summary>
     /// <c>Point {x: u8, y: u8}</c>, <c>Var {v: varint32}</c>, packets <c>A {a: u8}</c> (id 1) and <c>B {b: u8}</c> (id 2) in
@@ -37,6 +37,7 @@ public class TargetRunnerTests
     {
         var tools = TargetTools.Find();
         if (generator.StartsWith("java", StringComparison.Ordinal) && tools.Java == null) Assert.Skip(JavaToolchain.Missing);
+        if (generator == "c" && tools.C == null) Assert.Skip(CToolchain.Missing);
         return tools;
     }
 

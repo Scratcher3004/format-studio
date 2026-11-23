@@ -1,7 +1,7 @@
 # Writing a code generator
 
 A generator for another language is a class that implements `ICodeGenerator` and, for the code itself, derives from
-`CodeEmitter` in `FormatStudio.Codegen` (in `FormatStudio.Core`). The C# and Java generators are built on it.
+`CodeEmitter` in `FormatStudio.Codegen` (in `FormatStudio.Core`). The C#, Java and C generators are built on it.
 `CodeEmitter` does what every language needs the same way, and calls the language's hooks for the rest.
 
 | `CodeEmitter` does | The language does (hooks) |
@@ -98,7 +98,9 @@ dependencies it references from its folder, and projects that use the library ca
 
 ## Compatibility
 
-The protected members of `CodeEmitter` are a public API, versioned by `CodeEmitter.ApiVersion` (now 2). The version is
+The protected members of `CodeEmitter` are a public API, versioned by `CodeEmitter.ApiVersion` (now 3). The version is
 raised when a hook is added or a member changes incompatibly. Version 2 added the optional hooks for type arguments
 (`TypeArgument`, `ReadFunction`, `WriteFunction`) and an overload of `NativeTemplate` with the `CodeWriter` and context;
-generators built against version 1 keep working.
+generators built against version 1 keep working. Version 3 added the optional hooks `Null`, `FloatLiteral` and
+`TextConcat` for languages whose null, floating point literals or text concatenation aren't those of C# and Java (the C
+generator uses them); generators built against version 2 keep working.

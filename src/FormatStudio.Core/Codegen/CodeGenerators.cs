@@ -1,3 +1,4 @@
+using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.CSharp;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Model;
@@ -17,6 +18,7 @@ public sealed class CodeGenerators
         new CSharpGenerator(CSharpIo.Span),
         new CSharpGenerator(CSharpIo.Stream),
         new JavaGenerator(),
+        new CGenerator(),
     ]);
 
     public static bool IsBuiltIn(string name) => BuiltIn.Find(name) != null;

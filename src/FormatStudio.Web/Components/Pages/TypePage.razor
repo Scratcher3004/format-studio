@@ -294,11 +294,11 @@ else
         }
 
         var name = _definition?.QualifiedName ?? Name;
-        var file = output.FileOf(name);
+        var code = output.CodeOf(name);
         var problems = output.Diagnostics.Where(d => d.Message.StartsWith(name + ":", StringComparison.Ordinal)).Select(d => d.ToString());
         var skipped = _definition?.SkipCodegen?.Skips(target.Name, target.Generator) == true;
         var library = _definition?.Owner != null ? Projects.Project?.Settings.Dependencies.FirstOrDefault(d => d.Library == _definition.Owner.Name) : null;
-        _code = file?.Content ?? (_definition is AliasDef ? "// Aliases are inlined where they are used."
+        _code = code ?? (_definition is AliasDef ? "// Aliases are inlined where they are used."
             : skipped ? $"// {Name} is skipped by target '{target.Name}' (skipCodegen): its code comes from elsewhere."
             : library?.SkipCodegen == true ? $"// The library {library.Library} is skipped (codegen: {{skip: true}}): its code comes from elsewhere."
             : _definition?.Owner != null && problems.Count() == 0 ? "// The project doesn't use this library definition, so no code is generated for it."

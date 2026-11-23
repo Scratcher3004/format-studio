@@ -8,13 +8,17 @@ using FormatStudio.Testing;
 namespace FormatStudio.Tests;
 
 /// <summary>
-/// Compiles the generated code (C# against FormatStudio.Runtime, Java with a JDK) and checks it against the simulator:
+/// Compiles the generated code (C# against FormatStudio.Runtime, Java with a JDK, C with a C compiler) and checks it against the simulator:
 /// bytes encoded by the simulator from random values must be read and written back unchanged by the generated code.
-/// The Java tests are skipped without a JDK (JAVA_HOME, FORMAT_STUDIO_JDK or javac on the PATH).
+/// The Java tests are skipped without a JDK (JAVA_HOME, FORMAT_STUDIO_JDK or javac on the PATH), the C tests without a C
+/// compiler (FORMAT_STUDIO_CC, CC, or cc, gcc or clang on the PATH).
 /// </summary>
 public class CodegenTests
 {
     public static TheoryData<string> Generators => ["csharp", "csharp-stream", "java-stream"];
+
+    /// <summary>The generators the simulator checks the generated code of, with C (which needs a C compiler).</summary>
+    public static TheoryData<string> SimulatorGenerators => ["csharp", "csharp-stream", "java-stream", "c"];
 
     /// <summary>Java options besides the defaults: unsigned handling and collections.</summary>
     public static TheoryData<string, string> JavaVariants => new()
@@ -26,9 +30,12 @@ public class CodegenTests
 
     private static CodegenTarget Target(string generator, JsonObject? extra = null)
     {
-        var options = generator.StartsWith("java", StringComparison.Ordinal)
-            ? new JsonObject { ["package"] = "generated.test", ["registry"] = "TestPackets" }
-            : new JsonObject { ["namespace"] = "Generated.Test", ["registry"] = "TestPackets" };
+        var options = generator switch
+        {
+            "java-stream" => new JsonObject { ["package"] = "generated.test", ["registry"] = "TestPackets" },
+            "c" => new JsonObject { ["registry"] = "TestPackets" },
+            _ => new JsonObject { ["namespace"] = "Generated.Test", ["registry"] = "TestPackets" },
+        };
         foreach (var (key, value) in extra ?? []) options[key] = value?.DeepClone();
         return new CodegenTarget { Name = generator, Generator = generator, Output = "generated", Options = options };
     }
@@ -42,12 +49,23 @@ public class CodegenTests
         return java;
     }
 
+    private static CToolchain C()
+    {
+        var c = CToolchain.Find();
+        if (c == null) Assert.Skip(CToolchain.Missing);
+        return c;
+    }
+
     internal static void AssertMatchesSimulator(FormatProject project, string generator, int iterations, JsonObject? options = null)
     {
         Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
-        var failures = generator.StartsWith("java", StringComparison.Ordinal)
-            ? GeneratedCodeVerifier.CheckJavaAgainstSimulator(project, Target(generator, options), Java(), iterations)
-            : GeneratedCodeVerifier.CheckAgainstSimulator(project, Target(generator, options), typeof(FormatReader).Assembly, iterations);
+        var failures = generator switch
+        {
+            "c" => GeneratedCodeVerifier.CheckCAgainstSimulator(project, Target(generator, options), C(), iterations),
+            _ when generator.StartsWith("java", StringComparison.Ordinal) =>
+                GeneratedCodeVerifier.CheckJavaAgainstSimulator(project, Target(generator, options), Java(), iterations),
+            _ => GeneratedCodeVerifier.CheckAgainstSimulator(project, Target(generator, options), typeof(FormatReader).Assembly, iterations),
+        };
         Assert.True(failures.Count == 0, $"{failures.Count} failures:\n" + string.Join("\n", failures.Take(20)));
     }
 
@@ -61,7 +79,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void JavaSampleMatchesTheSimulator(string generator)
     {
         AssertMatchesSimulator(FormatProject.Load(TestPaths.JavaSample), generator, 25);
@@ -86,7 +104,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void UntilArraysAndStringTagsMatchTheSimulator(string generator)
     {
         var project = Project("name: p\ndefaults:\n  endian: big\n  length: varint32\nsources: [types/*.yaml]\n",
@@ -99,7 +117,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void HalfFloatsAndPaddedStringsMatchTheSimulator(string generator)
     {
         var project = Project("name: p\ndefaults:\n  endian: little\nsources: [types/*.yaml]\n",
@@ -212,7 +230,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void FilledRegionsMatchTheSimulator(string generator)
     {
         var project = Project("name: p\ndefaults:\n  endian: little\n  check: strict\nsources: [types/*.yaml]\n",
@@ -223,7 +241,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void AsciiAndLatin1MatchTheSimulator(string generator)
     {
         var project = Project("name: p\ndefaults:\n  string: ascii\n  length: u8\nsources: [types/*.yaml]\n",
@@ -275,7 +293,7 @@ public class CodegenTests
     }
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void StringsWithAMaxMatchTheSimulator(string generator)
     {
         var project = Project("name: p\nsources: [types/*.yaml]\n",
@@ -431,7 +449,7 @@ public class CodegenTests
     }
 
     /// <summary>Most of the DSL in one project: every primitive, enums of all sorts, bit fields, variants, collections, expressions.</summary>
-    private static FormatProject KitchenSink() => Project("name: p\ndefaults:\n  endian: little\n  length: varuint32\nsources: [types/*.yaml]\n",
+    internal static FormatProject KitchenSink() => Project("name: p\ndefaults:\n  endian: little\n  length: varuint32\nsources: [types/*.yaml]\n",
         ("Color.yaml", "enum: Color\ntype: u8\nvalues:\n  red: 0\n  green: 1\n  value: 2\n"),
         ("Perms.yaml", "enum: Perms\ntype: u16\nflags: true\nvalues:\n  read: 1\n  write: 2\n  exec: 4\n"),
         ("Mode.yaml", "enum: Mode\ntype: zigzag32\nallowUnknown: true\nvalues:\n  idle: 0\n  busy: 1\n"),
@@ -467,7 +485,7 @@ public class CodegenTests
         ("Ping.yaml", "packet: Ping\nid: 5\nfields:\n  - time: i64\n"));
 
     [Theory]
-    [MemberData(nameof(Generators))]
+    [MemberData(nameof(SimulatorGenerators))]
     public void KitchenSinkMatchesTheSimulator(string generator)
     {
         AssertMatchesSimulator(KitchenSink(), generator, 30);

@@ -1,0 +1,144 @@
+#include "NbtCodec.h"
+
+#define NBT_MAX_DEPTH 512
+
+enum { NBT_JAVA, NBT_BEDROCK, NBT_BEDROCK_NETWORK };
+
+static void skip_string(fs_reader *reader, int layout)
+{
+    size_t length;
+    switch (layout)
+    {
+    case NBT_JAVA:
+        length = fs_read_u16be(reader);
+        break;
+    case NBT_BEDROCK:
+        length = fs_read_u16le(reader);
+        break;
+    default:
+        length = fs_check_count(reader, fs_read_varuint32(reader), 1, FS_NO_MAX);
+        break;
+    }
+
+    fs_reader_skip(reader, length);
+}
+
+static size_t read_length(fs_reader *reader, int layout, size_t element_size)
+{
+    int32_t length = layout == NBT_JAVA ? fs_read_i32be(reader) : layout == NBT_BEDROCK ? fs_read_i32le(reader) : fs_read_zigzag32(reader);
+    return fs_check_count(reader, length, element_size, FS_NO_MAX);
+}
+
+static void skip_payload(fs_reader *reader, int layout, uint8_t type, int depth)
+{
+    if (depth > NBT_MAX_DEPTH)
+    {
+        fs_reader_fail(reader, "NBT nested too deeply");
+        return;
+    }
+
+    bool network = layout == NBT_BEDROCK_NETWORK;
+    switch (type)
+    {
+    case 1:
+        fs_reader_skip(reader, 1);
+        break;
+    case 2:
+        fs_reader_skip(reader, 2);
+        break;
+    case 3:
+        if (network) fs_read_zigzag32(reader);
+        else fs_reader_skip(reader, 4);
+        break;
+    case 4:
+        if (network) fs_read_zigzag64(reader);
+        else fs_reader_skip(reader, 8);
+        break;
+    case 5:
+        fs_reader_skip(reader, 4);
+        break;
+    case 6:
+        fs_reader_skip(reader, 8);
+        break;
+    case 7:
+        fs_reader_skip(reader, read_length(reader, layout, 1));
+        break;
+    case 8:
+        skip_string(reader, layout);
+        break;
+    case 9:
+    {
+        uint8_t element_type = fs_read_u8(reader);
+        size_t count = read_length(reader, layout, 0);
+        for (size_t i = 0; i < count && !fs_reader_failed(reader); i++) skip_payload(reader, layout, element_type, depth + 1);
+        break;
+    }
+    case 10:
+        while (!fs_reader_failed(reader))
+        {
+            uint8_t child_type = fs_read_u8(reader);
+            if (child_type == 0) break;
+            skip_string(reader, layout);
+            skip_payload(reader, layout, child_type, depth + 1);
+        }
+
+        break;
+    case 11:
+    {
+        size_t count = read_length(reader, layout, network ? 1 : 4);
+        for (size_t i = 0; i < count && !fs_reader_failed(reader); i++) skip_payload(reader, layout, 3, depth + 1);
+        break;
+    }
+    case 12:
+    {
+        size_t count = read_length(reader, layout, network ? 1 : 8);
+        for (size_t i = 0; i < count && !fs_reader_failed(reader); i++) skip_payload(reader, layout, 4, depth + 1);
+        break;
+    }
+    default:
+        fs_reader_failf(reader, "Unknown NBT tag type %d at offset %zu", (int)type, reader->position - 1);
+        break;
+    }
+}
+
+static fs_bytes read_tag(fs_reader *reader, int layout, bool named)
+{
+    fs_bytes result = { NULL, 0 };
+    size_t start = reader->position;
+    uint8_t type = fs_read_u8(reader);
+    if (type != 0)
+    {
+        if (named) skip_string(reader, layout);
+        skip_payload(reader, layout, type, 0);
+    }
+
+    if (fs_reader_failed(reader)) return result;
+    size_t length = reader->position - start;
+    result.data = (uint8_t *)fs_reader_alloc(reader, length);
+    if (result.data == NULL) return result;
+    memcpy(result.data, reader->data + start, length);
+    result.length = length;
+    return result;
+}
+
+static void write_tag(fs_writer *writer, fs_bytes raw, const uint8_t *empty, size_t empty_size)
+{
+    if (raw.length == 0) fs_write_bytes(writer, empty, empty_size);
+    else fs_write_bytes(writer, raw.data, raw.length);
+}
+
+/* Empty compound tags: type, empty root name (except Java network), end. */
+static const uint8_t empty_java[] = { 0x0A, 0x00, 0x00, 0x00 };
+static const uint8_t empty_java_network[] = { 0x0A, 0x00 };
+static const uint8_t empty_bedrock[] = { 0x0A, 0x00, 0x00, 0x00 };
+static const uint8_t empty_bedrock_network[] = { 0x0A, 0x00, 0x00 };
+
+fs_bytes {{namespace}}NbtCodec_readJava(fs_reader *reader) { return read_tag(reader, NBT_JAVA, true); }
+fs_bytes {{namespace}}NbtCodec_readJavaNetwork(fs_reader *reader) { return read_tag(reader, NBT_JAVA, false); }
+fs_bytes {{namespace}}NbtCodec_readBedrock(fs_reader *reader) { return read_tag(reader, NBT_BEDROCK, true); }
+fs_bytes {{namespace}}NbtCodec_readBedrockNetwork(fs_reader *reader) { return read_tag(reader, NBT_BEDROCK_NETWORK, true); }
+
+void {{namespace}}NbtCodec_writeJava(fs_writer *writer, fs_bytes raw) { write_tag(writer, raw, empty_java, sizeof empty_java); }
+void {{namespace}}NbtCodec_writeJavaNetwork(fs_writer *writer, fs_bytes raw) { write_tag(writer, raw, empty_java_network, sizeof empty_java_network); }
+void {{namespace}}NbtCodec_writeBedrock(fs_writer *writer, fs_bytes raw) { write_tag(writer, raw, empty_bedrock, sizeof empty_bedrock); }
+void {{namespace}}NbtCodec_writeBedrockNetwork(fs_writer *writer, fs_bytes raw) { write_tag(writer, raw, empty_bedrock_network, sizeof empty_bedrock_network); }

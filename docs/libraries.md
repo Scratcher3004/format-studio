@@ -105,14 +105,15 @@ TODO(legacy-nbt): remove this once all projects and libraries declare `dependenc
 
 By default the generated code of a project includes the library definitions it uses (directly or through other
 library definitions), each library in a namespace or package of its own inside the target's: `My.Protocol.Geo`
-(C#) or `my.protocol.geo` (Java), in a folder of that name. Library definitions the project doesn't use are left out.
+(C#) or `my.protocol.geo` (Java), in a folder of that name; in C, which has neither, `geo_Vec3` names the type
+and its files. Library definitions the project doesn't use are left out.
 
 A dependency's `codegen` changes that:
 
 | Setting | |
 |---|---|
 | `skip: true` | Nothing is generated for the library; its code comes from elsewhere (e.g. a package built from the library). |
-| `namespace` | The C# namespace of the library's types, generated or (with `skip`) referenced. |
+| `namespace` | The C# namespace of the library's types, generated or (with `skip`) referenced; in C, the prefix of their names (`.` becomes `_`). |
 | `package` | The Java package of the library's types. |
 
 Settings only apply to direct dependencies; list a library's own dependency as a dependency of the project to

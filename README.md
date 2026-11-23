@@ -4,7 +4,7 @@ A tool for describing, analysing and simulating binary data formats, and for gen
 
 Formats are written in a small YAML DSL, one file per type, grouped into projects. Format Studio validates them,
 encodes and decodes arbitrary values with an annotated byte view, fuzzes round trips, guesses which packet some bytes
-are, runs test cases (known encodings, captures, whole packets, expected errors, fuzzing), imports external schemas and generates C# (spans or streams) and Java. It handles little- and big-endian
+are, runs test cases (known encodings, captures, whole packets, expected errors, fuzzing), imports external schemas and generates C# (spans or streams), Java and C. It handles little- and big-endian
 formats, LEB128 and zigzag varints, length prefixes of any width, conditional and computed fields, tagged unions with
 inline or external tags, bit fields, fixed-point numbers and NBT. Very custom bit-level formats are out of scope.
 
@@ -44,7 +44,8 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 | `src/FormatStudio.Importers.Mojang` | Importer for [Mojang/bedrock-protocol-docs](https://github.com/Mojang/bedrock-protocol-docs) |
 | `src/FormatStudio.Runtime` | Runtime for the generated C# (spans and streams) |
 | `src/FormatStudio.Runtime.Java` | Runtime for the generated Java (written into the output by default) |
-| `src/FormatStudio.Testing` | Runs test cases and random values against generated C# and Java (`test --target`, `ProjectSuite` for your own tests) |
+| `src/FormatStudio.Runtime.C` | Runtime for the generated C (written into the output by default) |
+| `src/FormatStudio.Testing` | Runs test cases and random values against generated C#, Java and C (`test --target`, `ProjectSuite` for your own tests) |
 | `tests/FormatStudio.Tests` | Tests |
 | `samples/java-protocol` | Part of the Minecraft Java protocol as a sample project |
 
@@ -58,7 +59,7 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 - [Native types of your own](docs/natives.md): declarations, .NET plugins, which plugins are loaded
 - [Importers](docs/importers.md)
 - [Code generation](docs/codegen.md): targets, generators, checking generated code against the simulator
-- [C# generators](docs/csharp.md) and [Java generator](docs/java.md): generated code and runtimes
+- [C# generators](docs/csharp.md), [Java generator](docs/java.md) and [C generator](docs/c.md): generated code and runtimes
 - [Netty generator](docs/netty.md): Java records with Minecraft `StreamCodec`s, from the `minecraft` library
 - [Writing a code generator](docs/generators.md): the generator SDK (`CodeEmitter`) for other languages
 
@@ -67,7 +68,8 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 `dotnet test FormatStudio.slnx`: DSL round trips and errors, expressions, the codec (varints, byte orders, variants,
 bit fields, sized sections, NBT in all four flavors), the importer on a synthetic schema, the sample project's test cases
 and random round trips, and the generated code of every generator (C# compiled with Roslyn, Java with `javac` when a
-JDK is found via `FORMAT_STUDIO_JDK`, `JAVA_HOME` or the PATH) checked byte for byte against the simulator.
+JDK is found via `FORMAT_STUDIO_JDK`, `JAVA_HOME` or the PATH, C with `cc`, `gcc` or `clang` when one is found via
+`FORMAT_STUDIO_CC`, `CC` or the PATH) checked byte for byte against the simulator.
 
 ## License
 

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.CSharp;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Model;
@@ -10,15 +11,15 @@ using FormatStudio.Simulation;
 
 namespace FormatStudio.Testing;
 
-/// <summary>What running cases against generated code needs: the runtime to compile C# against, and a JDK for Java.</summary>
-public sealed record TargetTools(Assembly? CSharpRuntime, JavaToolchain? Java)
+/// <summary>What running cases against generated code needs: the runtime to compile C# against, a JDK for Java and a compiler for C.</summary>
+public sealed record TargetTools(Assembly? CSharpRuntime, JavaToolchain? Java, CToolchain? C = null)
 {
-    /// <summary>FormatStudio.Runtime for C#, and the JDK <see cref="JavaToolchain.Find"/> finds.</summary>
-    public static TargetTools Find() => new(typeof(FormatReader).Assembly, JavaToolchain.Find());
+    /// <summary>FormatStudio.Runtime for C#, and the JDK and C compiler that <see cref="JavaToolchain.Find"/> and <see cref="CToolchain.Find"/> find.</summary>
+    public static TargetTools Find() => new(typeof(FormatReader).Assembly, JavaToolchain.Find(), CToolchain.Find());
 }
 
 /// <summary>
-/// Runs a project's test cases against the generated code of a C# or Java codegen target. The generated code reads each
+/// Runs a project's test cases against the generated code of a C#, Java or C codegen target. The generated code reads each
 /// case's bytes (or the bytes the simulator encodes its value to) and writes them back, which must give the same bytes;
 /// a case that must fail to decode must make it throw. A packet case's id goes through the generated registry of its
 /// protocol, which must pick the same packet. Fuzz cases send the simulator's random values through the generated code.
@@ -29,14 +30,14 @@ public static class TargetRunner
 {
     /// <summary>Whether cases can run against the target's code: it generates C# or Java.</summary>
     public static bool Supports(FormatProject project, CodegenTarget target) =>
-        project.Generators.Find(target.Generator) is CSharpGenerator or JavaGenerator;
+        project.Generators.Find(target.Generator) is CSharpGenerator or JavaGenerator or CGenerator;
 
     /// <summary>Runs the cases with one compilation of the target's code, and for Java one JVM.</summary>
     /// <exception cref="GeneratedCodeException">The code doesn't generate or compile, or there is no JDK for a Java target.</exception>
     public static IReadOnlyList<CaseResult> Run(FormatProject project, CodegenTarget target, TargetTools tools, TestFilter? filter = null)
     {
         if (!Supports(project, target))
-            throw new GeneratedCodeException($"Target '{target.Name}': tests run against C# and Java targets, not {target.Generator}");
+            throw new GeneratedCodeException($"Target '{target.Name}': tests run against C#, Java and C targets, not {target.Generator}");
         var output = CodeGeneration.Generate(project, target);
         if (output.Diagnostics.HasErrors) throw new GeneratedCodeException(string.Join("\n", output.Diagnostics.Where(d => d.Severity == Severity.Error)));
 

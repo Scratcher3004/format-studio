@@ -26,6 +26,11 @@ public sealed class NbtNative : INativeType
         "{{namespace}}.NbtCodec.read{{flavor:pascal}}({{reader}})",
         "{{namespace}}.NbtCodec.write{{flavor:pascal}}({{writer}}, {{value}})",
         [new NativeFile("NbtCodec.java", MinecraftFiles.Text("NbtCodec.java.txt"))]);
+    // C reads the tag into the arena (an array of bytes), and writes no bytes as an empty compound.
+    private static readonly NativeCodegen C = new("fs_bytes",
+        "{{namespace}}NbtCodec_read{{flavor:pascal}}({{reader}})",
+        "{{namespace}}NbtCodec_write{{flavor:pascal}}({{writer}}, {{value}})",
+        [new NativeFile("NbtCodec.h", MinecraftFiles.Text("NbtCodec.h.txt")), new NativeFile("NbtCodec.c", MinecraftFiles.Text("NbtCodec.c.txt"))]);
     // Minecraft's own tags; the netty generator only allows the network flavor, the one Minecraft's codecs read.
     private static readonly NativeCodegen NettyCode = new("net.minecraft.nbt.Tag",
         "{{namespace}}.NettyNbt.read{{flavor:pascal}}({{reader}})",
@@ -71,6 +76,7 @@ public sealed class NbtNative : INativeType
         "csharp" => CSharp,
         "csharp-stream" => CSharpStream,
         "java-stream" => Java,
+        "c" => C,
         NettyGenerator.GeneratorName => NettyCode,
         _ => null,
     };

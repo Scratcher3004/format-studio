@@ -13,8 +13,22 @@ public sealed class GeneratedOutput
     public List<GeneratedFile> Files { get; } = [];
     public DiagnosticBag Diagnostics { get; } = [];
 
-    /// <summary>The file generated from a definition, or null (aliases are inlined, definitions with skipCodegen are skipped).</summary>
+    /// <summary>The (first) file generated from a definition, or null (aliases are inlined, definitions with skipCodegen are skipped).</summary>
     public GeneratedFile? FileOf(string typeName) => Files.FirstOrDefault(f => f.TypeName == typeName);
+
+    /// <summary>All files generated from a definition: one for most languages, a header and a source file for C.</summary>
+    public IReadOnlyList<GeneratedFile> FilesOf(string typeName) => Files.Where(f => f.TypeName == typeName).ToList();
+
+    /// <summary>
+    /// The code generated from a definition as one text, to show it: that of its file, or the files one after the other,
+    /// each led by a comment with its path.
+    /// </summary>
+    public string? CodeOf(string typeName) => FilesOf(typeName) switch
+    {
+        [] => null,
+        [var file] => file.Content,
+        var files => string.Join("\n", files.Select(f => $"// {f.Path}\n{f.Content}")),
+    };
 }
 
 /// <summary>A language (and I/O model) code can be generated for.</summary>

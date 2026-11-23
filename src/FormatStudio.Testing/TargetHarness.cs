@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.CSharp;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Projects;
@@ -52,7 +53,47 @@ internal abstract class TargetHarness : IDisposable
             JavaGenerator => new JavaHarness(output, JavaOptions.From(target.Options),
                 tools.Java ?? throw new GeneratedCodeException(JavaToolchain.Missing), types, registries,
                 type => project.Find(type) is { } definition ? JavaNames.TypeName(project, definition) : type),
-            _ => throw new GeneratedCodeException($"Tests run against C# and Java targets, not {target.Generator}"),
+            CGenerator => new CHarness(output, COptions.From(target.Options),
+                tools.C ?? throw new GeneratedCodeException(CToolchain.Missing), types, registries,
+                type => project.Find(type) is { } definition ? CNames.TypeName(project, definition, COptions.From(target.Options).Prefix) : type),
+            _ => throw new GeneratedCodeException($"Tests run against C#, Java and C targets, not {target.Generator}"),
+        };
+    }
+
+    /// <summary>
+    /// The jobs as lines for a harness process, <c>T type hex</c> or <c>R registry id hex</c> (<c>-</c> for the registry of a
+    /// project without protocols).
+    /// </summary>
+    protected static string JobLines(IEnumerable<HarnessJob> jobs)
+    {
+        var input = new StringBuilder();
+        foreach (var job in jobs)
+        {
+            input.Append(job.Type != null
+                ? $"T {job.Type} {Convert.ToHexString(job.Bytes)}\n"
+                : $"R {(job.Registry!.Length == 0 ? "-" : job.Registry)} {job.Id} {Convert.ToHexString(job.Bytes)}\n");
+        }
+
+        return input.ToString();
+    }
+
+    /// <summary>The answers of a harness process, <c>ok nanos packet hex</c>, <c>err nanos message</c> or <c>unknown nanos</c>, one per job.</summary>
+    protected static IReadOnlyList<HarnessAnswer> Answers(string output, int jobs, string language)
+    {
+        var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length != jobs) throw new GeneratedCodeException($"The {language} harness answered {lines.Length} of {jobs} jobs");
+        return lines.Select(Answer).ToList();
+    }
+
+    private static HarnessAnswer Answer(string line)
+    {
+        var parts = line.TrimEnd('\r').Split(' ', 4);
+        var duration = TimeSpan.FromTicks(long.Parse(parts[1], CultureInfo.InvariantCulture) / 100);
+        return parts[0] switch
+        {
+            "ok" => new HarnessAnswer(Convert.FromHexString(parts[3]), null, parts[2] == "-" ? null : parts[2], false, duration),
+            "unknown" => new HarnessAnswer(null, null, null, true, duration),
+            _ => new HarnessAnswer(null, string.Join(' ', parts.Skip(2)), null, false, duration),
         };
     }
 
@@ -194,36 +235,10 @@ internal abstract class TargetHarness : IDisposable
             }
         }
 
-        /// <summary>
-        /// One line per job, <c>T type hex</c> or <c>R registry id hex</c> (<c>-</c> for the registry of a project without
-        /// protocols); the answers are <c>ok nanos packet hex</c>, <c>err nanos message</c> or <c>unknown nanos</c>.
-        /// </summary>
         public override IReadOnlyList<HarnessAnswer> Run(IReadOnlyList<HarnessJob> jobs)
         {
             if (jobs.Count == 0) return [];
-            var input = new StringBuilder();
-            foreach (var job in jobs)
-            {
-                input.Append(job.Type != null
-                    ? $"T {job.Type} {Convert.ToHexString(job.Bytes)}\n"
-                    : $"R {(job.Registry!.Length == 0 ? "-" : job.Registry)} {job.Id} {Convert.ToHexString(job.Bytes)}\n");
-            }
-
-            var lines = _java.Run(_classes, "Harness", input.ToString()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            if (lines.Length != jobs.Count) throw new GeneratedCodeException($"The Java harness answered {lines.Length} of {jobs.Count} jobs");
-            return lines.Select(Answer).ToList();
-        }
-
-        private static HarnessAnswer Answer(string line)
-        {
-            var parts = line.TrimEnd('\r').Split(' ', 4);
-            var duration = TimeSpan.FromTicks(long.Parse(parts[1], CultureInfo.InvariantCulture) / 100);
-            return parts[0] switch
-            {
-                "ok" => new HarnessAnswer(Convert.FromHexString(parts[3]), null, parts[2] == "-" ? null : parts[2], false, duration),
-                "unknown" => new HarnessAnswer(null, null, null, true, duration),
-                _ => new HarnessAnswer(null, string.Join(' ', parts.Skip(2)), null, false, duration),
-            };
+            return Answers(_java.Run(_classes, "Harness", JobLines(jobs)), jobs.Count, "Java");
         }
 
         public override void Dispose()
@@ -318,6 +333,281 @@ internal abstract class TargetHarness : IDisposable
                     static String packet(FormatPacket packet, String name, FormatReader reader) throws IOException {
                         return packet == null ? null : name + " " + toHex(write(packet, reader));
                     }
+                }
+                """);
+            return builder.ToString();
+        }
+    }
+
+    private sealed class CHarness : TargetHarness
+    {
+        private readonly CToolchain _c;
+        private readonly string _directory = Path.Combine(Path.GetTempPath(), "format-studio-c-" + Guid.NewGuid().ToString("N"));
+        private readonly string _program;
+
+        /// <param name="cName">The generated C name of a type name.</param>
+        public CHarness(GeneratedOutput output, COptions options, CToolchain c, IReadOnlyCollection<string> types, IReadOnlyCollection<string> registries,
+            Func<string, string> cName)
+        {
+            _c = c;
+            try
+            {
+                _program = c.Build(output, [new GeneratedFile("harness.c", Source(options, types, registries, cName))], _directory);
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public override IReadOnlyList<HarnessAnswer> Run(IReadOnlyList<HarnessJob> jobs)
+        {
+            if (jobs.Count == 0) return [];
+            return Answers(_c.Run(_program, JobLines(jobs)), jobs.Count, "C");
+        }
+
+        public override void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(_directory)) Directory.Delete(_directory, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        /// <summary>
+        /// A program that answers the lines of <see cref="TargetHarness.JobLines"/>: it reads a type or packet and writes it back.
+        /// A registry's packets are visited through its <c>FOR_EACH</c> macro.
+        /// </summary>
+        private static string Source(COptions options, IReadOnlyCollection<string> types, IReadOnlyCollection<string> registries, Func<string, string> cName)
+        {
+            var runtime = options.RuntimeFolder.Length == 0 ? "formatstudio.h" : $"{options.RuntimeFolder}/formatstudio.h";
+            var registryName = options.Prefix + options.Registry;
+            var builder = new StringBuilder();
+            builder.AppendLine("""
+                #include <stdio.h>
+                #include <stdlib.h>
+                #include <string.h>
+                #include <time.h>
+                """);
+            builder.AppendLine($"#include \"{runtime}\"");
+            foreach (var type in types) builder.AppendLine($"#include \"{cName(type)}.h\"");
+            if (registries.Count > 0) builder.AppendLine($"#include \"{registryName}.h\"");
+            builder.AppendLine("""
+
+                typedef struct harness_context { fs_writer *out; } harness_context;
+
+                static long long now_nanos(void)
+                {
+                    struct timespec time;
+                    timespec_get(&time, TIME_UTC);
+                    return (long long)time.tv_sec * 1000000000LL + time.tv_nsec;
+                }
+
+                static int hex_digit(int c)
+                {
+                    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0;
+                }
+
+                /// The result of reading, then writing back: 0 failed (error is set), 1 done.
+                static int finish(fs_reader *reader, fs_writer *out, char *error, size_t error_size)
+                {
+                    if (!fs_reader_failed(reader) && fs_reader_remaining(reader) != 0)
+                        fs_reader_failf(reader, "%zu bytes left", fs_reader_remaining(reader));
+                    if (fs_reader_failed(reader))
+                    {
+                        snprintf(error, error_size, "%s", reader->error.message);
+                        return 0;
+                    }
+
+                    if (fs_writer_failed(out))
+                    {
+                        snprintf(error, error_size, "%s", out->error.message);
+                        return 0;
+                    }
+
+                    return 1;
+                }
+                """);
+            foreach (var type in types)
+            {
+                var name = cName(type);
+                builder.AppendLine($$"""
+
+                    static int type_{{name}}(const uint8_t *data, size_t size, fs_writer *out, char *error, size_t error_size)
+                    {
+                        fs_arena arena;
+                        fs_arena_init(&arena);
+                        fs_reader reader;
+                        fs_reader_init(&reader, data, size, &arena);
+                        {{name}} value = {{name}}_read(&reader);
+                        if (!fs_reader_failed(&reader)) {{name}}_write(out, &value);
+                        int done = finish(&reader, out, error, error_size);
+                        fs_arena_free(&arena);
+                        return done;
+                    }
+                    """);
+            }
+
+            var index = 0;
+            foreach (var registry in registries)
+            {
+                var prefix = registry.Length == 0 ? registryName : $"{registryName}_{registry}";
+                builder.AppendLine($$"""
+
+                    #define VISIT_{{index}}(T, ID) static void visit_{{index}}_##T(void *context, T *packet) { T##_write(((harness_context *)context)->out, packet); }
+                    {{prefix}}_FOR_EACH(VISIT_{{index}})
+                    #define SET_{{index}}(T, ID) visitor.visit_##T = visit_{{index}}_##T;
+
+                    /// 2 for an id that isn't a packet's.
+                    static int registry_{{index}}(uint32_t id, const uint8_t *data, size_t size, fs_writer *out, char *error, size_t error_size)
+                    {
+                        fs_arena arena;
+                        fs_arena_init(&arena);
+                        fs_reader reader;
+                        fs_reader_init(&reader, data, size, &arena);
+                        harness_context context = { out };
+                        {{prefix}}_visitor visitor;
+                        memset(&visitor, 0, sizeof visitor);
+                        visitor.context = &context;
+                        {{prefix}}_FOR_EACH(SET_{{index}})
+                        int done = {{prefix}}_dispatch(id, &reader, &visitor) ? finish(&reader, out, error, error_size) : 2;
+                        fs_arena_free(&arena);
+                        return done;
+                    }
+
+                    static const char *registry_name_{{index}}(uint32_t id) { return {{prefix}}_name_of(id); }
+                    """);
+                index++;
+            }
+
+            builder.AppendLine("""
+
+                static void print_hex(const uint8_t *data, size_t size)
+                {
+                    for (size_t i = 0; i < size; i++) printf("%02X", data[i]);
+                }
+
+                static char *read_line(void)
+                {
+                    size_t capacity = 4096, length = 0;
+                    char *line = (char *)malloc(capacity);
+                    int c;
+                    while ((c = fgetc(stdin)) != EOF && c != '\n')
+                    {
+                        if (length + 2 > capacity) line = (char *)realloc(line, capacity *= 2);
+                        line[length++] = (char)c;
+                    }
+
+                    if (c == EOF && length == 0)
+                    {
+                        free(line);
+                        return NULL;
+                    }
+
+                    line[length] = 0;
+                    return line;
+                }
+
+                int main(void)
+                {
+                    char *line;
+                    while ((line = read_line()) != NULL)
+                    {
+                        if (line[0] == 0)
+                        {
+                            free(line);
+                            continue;
+                        }
+
+                        // T type hex | R registry id hex
+                        char *fields[4] = { NULL, NULL, NULL, NULL };
+                        int count = 0;
+                        char *cursor = line;
+                        int wanted = line[0] == 'T' ? 3 : 4;
+                        while (count < wanted - 1)
+                        {
+                            fields[count++] = cursor;
+                            char *space = strchr(cursor, ' ');
+                            if (space == NULL) break;
+                            *space = 0;
+                            cursor = space + 1;
+                        }
+
+                        fields[count++] = cursor;
+                        const char *hex = fields[count - 1];
+                        size_t size = strlen(hex) / 2;
+                        uint8_t *data = (uint8_t *)malloc(size + 1);
+                        for (size_t i = 0; i < size; i++) data[i] = (uint8_t)(hex_digit(hex[2 * i]) * 16 + hex_digit(hex[2 * i + 1]));
+                        fs_writer out;
+                        fs_writer_init(&out);
+                        char error[256] = "";
+                        const char *packet = "-";
+                        int done = 0;
+                        long long start = now_nanos();
+                        if (line[0] == 'T')
+                        {
+                            const char *type = fields[1];
+                            (void)type;
+                """);
+            foreach (var type in types)
+            {
+                var name = cName(type);
+                builder.AppendLine($"            if (strcmp(type, \"{type}\") == 0) done = type_{name}(data, size, &out, error, sizeof error);");
+                builder.AppendLine("            else");
+            }
+
+            builder.AppendLine("""
+                            snprintf(error, sizeof error, "unknown type");
+                        }
+                        else
+                        {
+                            const char *registry = fields[1];
+                            uint32_t id = (uint32_t)strtoul(fields[2], NULL, 10);
+                            (void)registry;
+                            (void)id;
+                            if (strtoull(fields[2], NULL, 10) > 0xFFFFFFFFull) done = 2;
+                            else
+                """);
+            index = 0;
+            foreach (var registry in registries)
+            {
+                builder.AppendLine($"            if (strcmp(registry, \"{(registry.Length == 0 ? "-" : registry)}\") == 0)");
+                builder.AppendLine($"            {{ done = registry_{index}(id, data, size, &out, error, sizeof error); if (done == 1) packet = registry_name_{index}(id); }}");
+                builder.AppendLine("            else");
+                index++;
+            }
+
+            builder.AppendLine("""
+                            snprintf(error, sizeof error, "unknown registry");
+                        }
+
+                        long long nanos = now_nanos() - start;
+                        if (done == 1)
+                        {
+                            printf("ok %lld %s ", nanos, packet != NULL ? packet : "-");
+                            print_hex(out.data, out.size);
+                            printf("\n");
+                        }
+                        else if (done == 2)
+                        {
+                            printf("unknown %lld\n", nanos);
+                        }
+                        else
+                        {
+                            for (char *c = error; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+                            printf("err %lld %s\n", nanos, error);
+                        }
+
+                        fs_writer_free(&out);
+                        free(data);
+                        free(line);
+                    }
+
+                    return 0;
                 }
                 """);
             return builder.ToString();

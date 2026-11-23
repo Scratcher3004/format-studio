@@ -14,7 +14,7 @@ public sealed class CodegenException(string message) : Exception(message);
 /// It walks the definitions and reports errors per definition, dispatches on the kinds of types, walks the fields of
 /// structs in wire order, completes native types and translates DSL expressions. A language derives from it and
 /// implements the hooks: the declarations of the definitions, the reading and writing of each kind of type, and the
-/// syntax of expressions and statements. The C# and Java generators are built on it.
+/// syntax of expressions and statements. The C#, Java and C generators are built on it.
 /// </summary>
 /// <remarks>
 /// Hooks get a <see cref="CodeWriter"/> to add statements to and return expressions as text; names of temporaries come
@@ -28,7 +28,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// The version of this API. It is raised when a hook is added or a protected member changes incompatibly; a generator
     /// built against another version may not load.
     /// </summary>
-    public const int ApiVersion = 2;
+    public const int ApiVersion = 3;
 
     private int _temp;
     private readonly Dictionary<string, (INativeType Type, NativeCodegen Codegen)> _natives = new(StringComparer.Ordinal);
@@ -1106,6 +1106,15 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// <summary>Text (in)equality, <paramref name="op"/> is <c>==</c> or <c>!=</c>.</summary>
     protected abstract string TextCompare(string left, string right, string op);
 
+    /// <summary>The literal <c>null</c> of expressions, and what optional values are compared with.</summary>
+    protected virtual string Null => "null";
+
+    /// <summary>A floating point literal (a double) of expressions; by default with the suffix <c>d</c>, as C# and Java write it.</summary>
+    protected virtual string FloatLiteral(double value) => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d";
+
+    /// <summary>The concatenation of two texts (<c>"a" + b</c>).</summary>
+    protected virtual string TextConcat(string left, string right) => $"({left} + {right})";
+
     /// <param name="conditional">The field has a condition, so it may be missing.</param>
     protected Value FieldValue(string access, TypeRef type, bool conditional)
     {
@@ -1174,14 +1183,14 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         switch (expression)
         {
             case LiteralExpr { Value: null }:
-                return new Value("null", "null", ValueKind.Null, null);
+                return new Value(Null, Null, ValueKind.Null, null);
             case LiteralExpr { Value: bool b }:
                 return new Value(b ? "true" : "false", b ? "true" : "false", ValueKind.Bool, null);
             case LiteralExpr { Value: decimal d }:
                 var number = NumberLiteral(d);
                 return new Value(number, number, ValueKind.Number, null);
             case LiteralExpr { Value: double f }:
-                var text = f.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "d";
+                var text = FloatLiteral(f);
                 return new Value(text, text, ValueKind.Float, null);
             case LiteralExpr { Value: string s }:
                 return new Value(StringLiteral(s), StringLiteral(s), ValueKind.Text, null);
@@ -1293,7 +1302,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             case "<<" or ">>":
                 return new Value($"({Numeric(left)} {op} (int){Numeric(right)})", "", ValueKind.Number, null);
             case "+" when left.Kind == ValueKind.Text || right.Kind == ValueKind.Text:
-                return new Value($"({left.Raw} + {right.Raw})", "", ValueKind.Text, null);
+                return new Value(TextConcat(left.Raw, right.Raw), "", ValueKind.Text, null);
             default:
                 var kind = left.Kind == ValueKind.Float || right.Kind == ValueKind.Float ? ValueKind.Float : ValueKind.Number;
                 if (kind == ValueKind.Float && op is "&" or "|" or "^") throw new CodegenException($"Operator {op} needs integers");
@@ -1302,12 +1311,12 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         }
     }
 
-    protected static string Bool(Value value) => value.Kind switch
+    protected string Bool(Value value) => value.Kind switch
     {
         ValueKind.Bool => value.Code,
         ValueKind.Number or ValueKind.Float => $"({value.Code} != 0)",
         ValueKind.Null => "false",
-        _ => $"({value.Raw} != null)",
+        _ => $"({value.Raw} != {Null})",
     };
 
     protected static string Numeric(Value value) => value.Kind == ValueKind.Bool ? $"({value.Code} ? 1L : 0L)" : value.Code;

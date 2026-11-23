@@ -1,0 +1,23 @@
+#ifndef FS_NBT_CODEC_H
+#define FS_NBT_CODEC_H
+
+#include "{{runtime}}"
+
+/* Reads and writes NBT tags as raw bytes: the code of the nbt native type of the minecraft library. */
+
+/** Reads one NBT tag (big endian, named root) and returns its raw bytes. */
+fs_bytes {{namespace}}NbtCodec_readJava(fs_reader *reader);
+/** Reads one NBT tag (big endian, unnamed root) and returns its raw bytes. */
+fs_bytes {{namespace}}NbtCodec_readJavaNetwork(fs_reader *reader);
+/** Reads one NBT tag (little endian, named root) and returns its raw bytes. */
+fs_bytes {{namespace}}NbtCodec_readBedrock(fs_reader *reader);
+/** Reads one NBT tag (little endian with varints, named root) and returns its raw bytes. */
+fs_bytes {{namespace}}NbtCodec_readBedrockNetwork(fs_reader *reader);
+
+/* The write functions take the raw bytes as read above; no bytes write an empty compound. */
+void {{namespace}}NbtCodec_writeJava(fs_writer *writer, fs_bytes raw);
+void {{namespace}}NbtCodec_writeJavaNetwork(fs_writer *writer, fs_bytes raw);
+void {{namespace}}NbtCodec_writeBedrock(fs_writer *writer, fs_bytes raw);
+void {{namespace}}NbtCodec_writeBedrockNetwork(fs_writer *writer, fs_bytes raw);
+
+#endif

@@ -23,7 +23,7 @@ parameters:
     choices: [rgb, bgr]
     default: rgb                 # optional; without, the argument is required
     doc: Byte order
-codegen:                         # per generator: csharp, csharp-stream, java-stream
+codegen:                         # per generator: csharp, csharp-stream, java-stream, c
   csharp:
     type: string
     read: 'global::{{namespace}}.Rgb.FromBytes({{reader}}.ReadU8(), {{reader}}.ReadU8(), {{reader}}.ReadU8(), "{{order}}")'
@@ -43,7 +43,8 @@ takes `codec`, an expression of the type's codec; `read` and `write` can then be
 Arguments are completed as for `nbt`: from the reference, then `defaults.rgb` in the project, then the parameter's
 default. The templates take the placeholders described in [code generation](codegen.md#native-types): `{{reader}}`,
 `{{writer}}`, `{{value}}`, `{{namespace}}`, `{{runtime}}`, `{{reader-type}}`, `{{writer-type}}`, `{{exception-type}}` (C# runtime files) and the arguments by name (`{{order}}`,
-`{{order:pascal}}`). A generator the declaration has no `codegen` for asks the plugin class (`Codegen(generator)`).
+`{{order:pascal}}`). In C, `{{reader}}` and `{{writer}}` are pointers, `{{namespace}}` is the target's `prefix` and `{{runtime}}`
+the path of the runtime header as the files in `natives/` include it (see [C](c.md#native-types-and-bindings)). A generator the declaration has no `codegen` for asks the plugin class (`Codegen(generator)`).
 
 Two native types can't have the same name, also not one from the `minecraft` library or another library, and no definition can be
 named like a native type. `format-studio natives` lists the native types a project can use and where they come from.

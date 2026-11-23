@@ -319,9 +319,12 @@ public class LibraryTests
     private static CodegenTarget Target(string generator) => new()
     {
         Name = generator, Generator = generator, Output = "generated",
-        Options = generator.StartsWith("java", StringComparison.Ordinal)
-            ? new JsonObject { ["package"] = "app.generated" }
-            : new JsonObject { ["namespace"] = "App.Generated" },
+        Options = generator switch
+        {
+            "c" => [],
+            _ when generator.StartsWith("java", StringComparison.Ordinal) => new JsonObject { ["package"] = "app.generated" },
+            _ => new JsonObject { ["namespace"] = "App.Generated" },
+        },
     };
 
     [Theory]
@@ -342,6 +345,38 @@ public class LibraryTests
 
         var runtime = typeof(FormatReader).Assembly;
         Assert.Empty(GeneratedCodeVerifier.CheckAgainstSimulator(project, Target(generator), runtime, iterations: 5));
+    }
+
+    [Fact]
+    public void GeneratedCNamesUsedLibraryTypesAfterTheLibrary()
+    {
+        var c = CToolchain.Find();
+        if (c == null) Assert.Skip(CToolchain.Missing);
+        var libraries = TestPaths.NewTempDirectory();
+        Pack(libraries, Geo());
+        Pack(libraries, LibraryFile("unused", "1"), ("Thing.yaml", "struct: Thing\nfields:\n  - n: u8"));
+        var project = Consumer(libraries, "- library: geo\n- library: unused");
+        AssertValid(project);
+        var output = CodeGeneration.Generate(project, Target("c"));
+        Assert.False(output.Diagnostics.HasErrors, string.Join("\n", output.Diagnostics));
+        Assert.Equal(["Placed", "geo.Figure", "geo.Point", "geo.Shape"],
+            output.Files.Select(f => f.TypeName).OfType<string>().Distinct().Order(StringComparer.Ordinal));
+        Assert.Contains(output.Files, f => f.Path == "geo_Point.h");
+        Assert.Contains("geo_Point_read", output.FileOf("geo.Point")!.Content);
+        Assert.Contains("geo_Point", output.FileOf("Placed")!.Content);
+        Assert.Empty(GeneratedCodeVerifier.CheckCAgainstSimulator(project, Target("c"), c, iterations: 5));
+    }
+
+    [Fact]
+    public void SkippedLibrariesAreReferencedByTheirNamespaceInC()
+    {
+        var libraries = TestPaths.NewTempDirectory();
+        Pack(libraries, Geo());
+        var project = Consumer(libraries, "- library: geo\n  codegen: {skip: true, namespace: Hand.Geo, package: hand.geo}");
+        AssertValid(project);
+        var output = CodeGeneration.Generate(project, Target("c"));
+        Assert.Equal(["Placed"], output.Files.Select(f => f.TypeName).OfType<string>().Distinct());
+        Assert.Contains("#include \"Hand_Geo_Point.h\"", output.FileOf("Placed")!.Content);
     }
 
     [Fact]

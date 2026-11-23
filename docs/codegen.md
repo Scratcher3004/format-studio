@@ -21,6 +21,7 @@ codegen:
 | `csharp` | C# (spans) | `ref struct` reader over `ReadOnlySpan<byte>`, writer over `IBufferWriter<byte>`. See [C#](csharp.md). |
 | `csharp-stream` | C# (streams) | Reader and writer classes over `System.IO.Stream`. See [C#](csharp.md). |
 | `java-stream` | Java 8+ (streams) | `FormatReader`/`FormatWriter` over `InputStream`/`OutputStream`. See [Java](java.md). |
+| `c` | C11 | Structs with `Name_read` and `Name_write` over memory buffers and an arena. See [C](c.md). |
 | `netty` | Java 16+ (Minecraft) | Records with Minecraft `StreamCodec`s; a generator of the `minecraft` library. See [netty](netty.md). |
 
 Projects and libraries can add generators of their own from .NET plugins (see [writing a code
@@ -29,9 +30,10 @@ generators with all their options. Unknown options are reported as
 warnings. `format-studio show <type> --target <target|generator>` prints the code of one type, `format-studio generate`
 writes the targets.
 
-All generators share the same model: one file per definition (aliases are inlined), a registry with the packet id
-dispatch (with [protocols](dsl.md#protocols), a nested class per protocol in the registry class, e.g.
-`Packets.LoginServerbound`), and the same treatment of computed, const and conditional fields, `until` arrays, external and string tags,
+All generators share the same model: one file per definition (aliases are inlined; C has a header and a source file), a
+registry with the packet id dispatch (with [protocols](dsl.md#protocols), a nested class per protocol in the registry
+class, e.g. `Packets.LoginServerbound`; in C functions named after it, `Packets_LoginServerbound_dispatch`), and the
+same treatment of computed, const and conditional fields, `until` arrays, external and string tags,
 and length checks before allocating. A language-independent layer (`CodeEmitter`) walks the definitions and fields and
 translates expressions; each language adds its syntax and I/O. Other languages can be built on it the same way, see
 [writing a code generator](generators.md).
@@ -48,7 +50,8 @@ The library definitions a project uses are generated with it, in a namespace or 
 ## Skipping definitions
 
 A definition that is written by hand (or comes from a library) is skipped with `skipCodegen`. The generated code still
-references it, so it must provide the same `Read`/`Write` methods (`read`/`write` in Java).
+references it, so it must provide the same `Read`/`Write` methods (`read`/`write` in Java, `Name_read`/`Name_write` and a
+header `Name.h` in C).
 
 ```yaml
 struct: Slot
@@ -126,8 +129,10 @@ Definitions that use these are reported as errors and not generated; the other d
 
 Each [native type](dsl.md#native-types) says how generated code reads and writes its values: a type in the target
 language and read/write templates, plus source files the code needs. The code of a type argument (`zlib(Chunk)`) is
-generated as a function that the template passes on ([type parameters](natives.md#type-parameters)). Those files are written into the output once per
-native type used, in `Natives/` (C#, namespace `<namespace>.Natives`) or in the package `<package>.natives` (Java), with
+generated as a function that the template passes on ([type parameters](natives.md#type-parameters); not by the C
+generator). Those files are written into the output once per
+native type used, in `Natives/` (C#, namespace `<namespace>.Natives`), in the package `<package>.natives` (Java) or in
+`natives/` (C), with
 the generator's marker like every generated file (`nbt` of the `minecraft` library has such files). A type without
 code for a generator can get it from a [`native-codegen` file](natives.md#code-for-other-generators); otherwise its
 uses are errors of the definitions.
@@ -145,8 +150,13 @@ Assert.Empty(GeneratedCodeVerifier.CheckAgainstSimulator(project, csharp, typeof
 // Java needs a JDK: JavaToolchain.Find() looks at FORMAT_STUDIO_JDK, JAVA_HOME and the PATH.
 var java = project.Settings.Codegen.Single(t => t.Name == "java");
 Assert.Empty(GeneratedCodeVerifier.CheckJavaAgainstSimulator(project, java, JavaToolchain.Find()!, iterations: 5));
+
+// C needs a C compiler: CToolchain.Find() looks at FORMAT_STUDIO_CC, CC and the PATH (cc, gcc, clang).
+var c = project.Settings.Codegen.Single(t => t.Name == "c");
+Assert.Empty(GeneratedCodeVerifier.CheckCAgainstSimulator(project, c, CToolchain.Find()!, iterations: 5));
 ```
 
-The repository's tests run every generator this way; the Java tests are skipped when no JDK is found. A project's own
+The repository's tests run every generator this way; the Java tests are skipped when no JDK is found, and the C tests
+when there is no C compiler. A project's own
 test cases run against its targets with `format-studio test --target <target>`, or as unit tests with `ProjectSuite`
 (see [testing](testing.md#generated-code)).

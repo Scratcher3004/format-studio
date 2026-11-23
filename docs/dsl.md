@@ -31,7 +31,7 @@ libraries: [libraries]   # folders with .fslib packages (the default)
 protocols:               # optional: separate packet id spaces, see "Protocols"
   - name: LoginServerbound
     groups: [login, serverbound]
-codegen:                 # code generation targets: csharp, csharp-stream, java-stream (see codegen.md)
+codegen:                 # code generation targets: csharp, csharp-stream, java-stream, c (see codegen.md)
   - name: csharp
     generator: csharp
     output: generated/csharp   # inside the project folder

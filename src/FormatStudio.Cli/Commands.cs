@@ -208,8 +208,8 @@ internal static class Commands
 
         var target = FindTarget(project, targetName);
         var output = CodeGeneration.Generate(project, target);
-        var file = output.FileOf(definition.QualifiedName);
-        if (file == null)
+        var code = output.CodeOf(definition.QualifiedName);
+        if (code == null)
         {
             Console.Error.WriteLine($"No {target.Generator} file for {definition.QualifiedName} (aliases are inlined, definitions with " +
                                     "skipCodegen, of skipped libraries and library definitions the project doesn't use are left out).");
@@ -217,7 +217,7 @@ internal static class Commands
             return 1;
         }
 
-        Console.Write(file.Content);
+        Console.Write(code);
         return 0;
     }
 
@@ -398,7 +398,7 @@ internal static class Commands
         var filter = new TestFilter { Names = line.All("filter"), Tags = line.All("tag"), Types = line.All("type"), Files = line.All("file") };
         var targets = line.All("target").Distinct().Select(name => FindTarget(project, name)).ToList();
         foreach (var target in targets.Where(t => !TargetRunner.Supports(project, t)))
-            throw new UsageException($"Target '{target.Name}' generates {target.Generator}; tests run against C# and Java targets.");
+            throw new UsageException($"Target '{target.Name}' generates {target.Generator}; tests run against C#, Java and C targets.");
         if (line.Has("update"))
         {
             var path = project.FilePath!;
@@ -414,7 +414,7 @@ internal static class Commands
         }
 
         var results = TestRunner.Run(project, filter).ToList();
-        // The targets' errors (code that doesn't compile, no JDK) fail the run, but the other targets still run.
+        // The targets' errors (code that doesn't compile, no JDK or C compiler) fail the run, but the other targets still run.
         var targetErrors = 0;
         var tools = targets.Count > 0 ? TargetTools.Find() : null;
         foreach (var target in targets)

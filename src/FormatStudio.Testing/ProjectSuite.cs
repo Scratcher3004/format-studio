@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Projects;
 
@@ -89,8 +90,14 @@ public sealed class ProjectSuite
 
     private IReadOnlyDictionary<string, CaseResult> RunTarget(CodegenTarget target, TargetTools tools)
     {
-        IReadOnlyList<CaseResult> results = Project.Generators.Get(target.Generator) is JavaGenerator && tools.Java == null
-            ? Project.Tests.Select(t => new CaseResult(t, [], null) { Skipped = true, SkipReason = JavaToolchain.Missing, Target = target.Name }).ToList()
+        var missing = Project.Generators.Get(target.Generator) switch
+        {
+            JavaGenerator when tools.Java == null => JavaToolchain.Missing,
+            CGenerator when tools.C == null => CToolchain.Missing,
+            _ => null,
+        };
+        IReadOnlyList<CaseResult> results = missing != null
+            ? Project.Tests.Select(t => new CaseResult(t, [], null) { Skipped = true, SkipReason = missing, Target = target.Name }).ToList()
             : TargetRunner.Run(Project, target, tools);
         var byId = new Dictionary<string, CaseResult>(StringComparer.Ordinal);
         foreach (var result in results) byId.TryAdd(result.Id, result);

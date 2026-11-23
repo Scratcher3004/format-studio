@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.CSharp;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Model;
@@ -14,7 +15,8 @@ namespace FormatStudio.Testing;
 /// <summary>
 /// Checks generated code against the simulator: compiles the output of a codegen target, then reads and writes back
 /// bytes that the simulator encoded from random values. Every type must come back byte for byte. C# (spans and streams)
-/// is compiled with Roslyn against its runtime; Java with a JDK (see <see cref="JavaToolchain"/>). Independent of the
+/// is compiled with Roslyn against its runtime; Java with a JDK (see <see cref="JavaToolchain"/>) and C with a C compiler
+/// (see <see cref="CToolchain"/>). Independent of the
 /// test framework: problems are returned or thrown as <see cref="GeneratedCodeException"/>.
 /// </summary>
 public static class GeneratedCodeVerifier
@@ -45,6 +47,17 @@ public static class GeneratedCodeVerifier
         if (project.Generators.Get(target.Generator) is not JavaGenerator)
             throw new ArgumentException($"{target.Generator} doesn't generate Java", nameof(target));
         return Check(project, target, new TargetTools(null, java), iterations);
+    }
+
+    /// <summary>
+    /// Generates the C of a <c>c</c> target, compiles it with a C compiler and checks every standalone type with
+    /// <paramref name="iterations"/> random values in one process. The target must include the runtime (the default).
+    /// </summary>
+    public static IReadOnlyList<string> CheckCAgainstSimulator(FormatProject project, CodegenTarget target, CToolchain c, int iterations)
+    {
+        if (project.Generators.Get(target.Generator) is not CGenerator)
+            throw new ArgumentException($"{target.Generator} doesn't generate C", nameof(target));
+        return Check(project, target, new TargetTools(null, null, c), iterations);
     }
 
     /// <summary>Encodes random values with the simulator, lets the generated code read and write them, and compares.</summary>

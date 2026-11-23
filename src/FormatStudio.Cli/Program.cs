@@ -51,12 +51,12 @@ const string usage = """
           Runs the project's test cases against the simulator (see docs/testing.md). Filters may be repeated; --filter
           matches name or suite/name, --file the test file. --output writes the report to a file (and a text summary
           to the console). --update first writes what failed cases give (hex, expected value, warnings, length) into
-          their files, and fills in 'auto'. --target also runs the cases against the generated C# or Java of a codegen
-          target (Java needs a JDK). Exit code 1 when a case fails or the project has errors. 'samples' is an alias.
+          their files, and fills in 'auto'. --target also runs the cases against the generated C#, Java or C of a codegen
+          target (Java needs a JDK, C a C compiler). Exit code 1 when a case fails or the project has errors. 'samples' is an alias.
       format-studio generate [<target>...] [--no-clean] [--dry-run]
           Runs the project's codegen targets. Output only goes to the target's output folder.
       format-studio generators [--verbose]
-          Lists the code generators and their options: the built-in ones (csharp, csharp-stream, java-stream) and,
+          Lists the code generators and their options: the built-in ones (csharp, csharp-stream, java-stream, c) and,
           in a project, those it and its libraries declare or provide (netty of the minecraft library).
       format-studio web [--project <p>] [--workspace <folder>] [--urls <url>]
           Hint for starting the web UI (FormatStudio.Web).

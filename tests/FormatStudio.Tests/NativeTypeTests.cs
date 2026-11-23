@@ -90,6 +90,51 @@ public class NativeTypeTests
                         }
                     }
                     """)]),
+            "c" => new NativeCodegen("fs_string",
+                "{{namespace}}rgb_read({{reader}}, \"{{order}}\")",
+                "{{namespace}}rgb_write({{writer}}, {{value}}, \"{{order}}\")",
+                [
+                    new NativeFile("rgb.h", """
+                        #ifndef RGB_H
+                        #define RGB_H
+                        #include "{{runtime}}"
+                        fs_string {{namespace}}rgb_read(fs_reader *reader, const char *order);
+                        void {{namespace}}rgb_write(fs_writer *writer, fs_string value, const char *order);
+                        #endif
+                        """),
+                    new NativeFile("rgb.c", """
+                        #include <stdio.h>
+                        #include <stdlib.h>
+                        #include "rgb.h"
+
+                        fs_string {{namespace}}rgb_read(fs_reader *reader, const char *order)
+                        {
+                            uint8_t a = fs_read_u8(reader);
+                            uint8_t b = fs_read_u8(reader);
+                            uint8_t c = fs_read_u8(reader);
+                            fs_string result = FS_STR("");
+                            char *text = (char *)fs_reader_alloc(reader, 8);
+                            if (text == NULL) return result;
+                            if (strcmp(order, "bgr") == 0) snprintf(text, 8, "#%02x%02x%02x", c, b, a);
+                            else snprintf(text, 8, "#%02x%02x%02x", a, b, c);
+                            result.data = text;
+                            result.length = 7;
+                            return result;
+                        }
+
+                        void {{namespace}}rgb_write(fs_writer *writer, fs_string value, const char *order)
+                        {
+                            uint8_t bytes[3];
+                            for (int i = 0; i < 3; i++)
+                            {
+                                char pair[3] = { value.data[1 + 2 * i], value.data[2 + 2 * i], 0 };
+                                bytes[strcmp(order, "bgr") == 0 ? 2 - i : i] = (uint8_t)strtoul(pair, NULL, 16);
+                            }
+
+                            fs_write_bytes(writer, bytes, 3);
+                        }
+                        """),
+                ]),
             _ => null,
         };
     }
@@ -192,7 +237,7 @@ public class NativeTypeTests
     }
 
     [Theory]
-    [MemberData(nameof(CodegenTests.Generators), MemberType = typeof(CodegenTests))]
+    [MemberData(nameof(CodegenTests.SimulatorGenerators), MemberType = typeof(CodegenTests))]
     public void RuntimeFilesMatchTheSimulator(string generator)
     {
         CodegenTests.AssertMatchesSimulator(Palette(), generator, 40);
