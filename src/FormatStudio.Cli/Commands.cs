@@ -493,7 +493,7 @@ internal static class Commands
 
     public static int Generate(string[] args)
     {
-        var line = CommandLine.Parse(args, ["project"], ["no-clean", "dry-run"]);
+        var line = CommandLine.Parse(args, ["project"], ["no-clean", "dry-run", "check"]);
         var project = LoadProject(line);
         if (project.Diagnostics.HasErrors) throw new UsageException("Fix the errors above first (format-studio validate).");
         var targets = project.Settings.Codegen.Where(t => line.Positional.Count == 0 || line.Positional.Contains(t.Name)).ToList();
@@ -505,6 +505,16 @@ internal static class Commands
             var output = CodeGeneration.Generate(project, target);
             PrintDiagnostics(output.Diagnostics);
             if (output.Diagnostics.HasErrors) exit = 1;
+            if (line.Has("check"))
+            {
+                var differences = output.Diagnostics.HasErrors ? [] : CodeGeneration.Differences(project, target, output);
+                foreach (var difference in differences) Console.Error.WriteLine(difference);
+                if (differences.Count > 0) exit = 1;
+                Console.WriteLine($"{target.Name}: " + (output.Diagnostics.HasErrors ? "has errors."
+                    : differences.Count > 0 ? $"{differences.Count} files are not up to date." : "up to date."));
+                continue;
+            }
+
             if (line.Has("dry-run"))
             {
                 Console.WriteLine($"{target.Name}: {output.Files.Count} files (dry run).");

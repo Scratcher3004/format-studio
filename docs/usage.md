@@ -22,7 +22,7 @@ dotnet run --project src/FormatStudio.Cli -- <command> --project <file|folder> .
 | `identify --hex ... [--protocol <name>]` | Try every packet (or struct, or the protocol's packets) and rank the matches |
 | `test [--filter ...] [--tag ...] [--format text\|json\|junit] [--update] [--target ...]` | Run the project's test cases (see [testing](testing.md)); `--update` writes what failed cases give into their files; `--target` runs them against generated C#, Java or C too; `samples` is an alias |
 | `import <importer> [options] [--dry-run]` | Run an importer (see [importers](importers.md)) |
-| `generate [target] [--dry-run]` | Run the codegen targets (see [code generation](codegen.md)) |
+| `generate [target] [--dry-run] [--check]` | Run the codegen targets, or check that their output is up to date (see [code generation](codegen.md)) |
 | `generators [--verbose]` | List the code generators and their options: built-in, and those the project and its libraries declare |
 
 ## Web UI

@@ -45,7 +45,7 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 | `src/FormatStudio.Runtime` | Runtime for the generated C# (spans and streams) |
 | `src/FormatStudio.Runtime.Java` | Runtime for the generated Java (written into the output by default) |
 | `src/FormatStudio.Runtime.C` | Runtime for the generated C (written into the output by default) |
-| `src/FormatStudio.Testing` | Runs test cases and random values against generated C#, Java and C (`test --target`, `ProjectSuite` for your own tests) |
+| `src/FormatStudio.Testing` | Runs test cases and random values against generated C#, Java and C (`test --target`, `ProjectSuite` for your own tests), and checks the [memory generators](docs/memory.md) |
 | `tests/FormatStudio.Tests` | Tests |
 | `samples/java-protocol` | Part of the Minecraft Java protocol as a sample project |
 
@@ -60,6 +60,7 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 - [Importers](docs/importers.md)
 - [Code generation](docs/codegen.md): targets, generators, checking generated code against the simulator
 - [C# generators](docs/csharp.md), [Java generator](docs/java.md) and [C generator](docs/c.md): generated code and runtimes
+- [Memory layouts](docs/memory.md): Java `MemorySegment` accessors and GLSL std430 structs for GPU buffers and mapped files
 - [Netty generator](docs/netty.md): Java records with Minecraft `StreamCodec`s, from the `minecraft` library
 - [Writing a code generator](docs/generators.md): the generator SDK (`CodeEmitter`) for other languages
 
@@ -69,7 +70,8 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 bit fields, sized sections, NBT in all four flavors), the importer on a synthetic schema, the sample project's test cases
 and random round trips, and the generated code of every generator (C# compiled with Roslyn, Java with `javac` when a
 JDK is found via `FORMAT_STUDIO_JDK`, `JAVA_HOME` or the PATH, C with `cc`, `gcc` or `clang` when one is found via
-`FORMAT_STUDIO_CC`, `CC` or the PATH) checked byte for byte against the simulator.
+`FORMAT_STUDIO_CC`, `CC` or the PATH) checked byte for byte against the simulator. The GLSL tests need `glslc` or
+`glslangValidator` (`FORMAT_STUDIO_GLSLC` or the PATH).
 
 ## License
 

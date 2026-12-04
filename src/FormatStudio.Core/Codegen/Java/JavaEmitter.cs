@@ -90,7 +90,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     // ------------------------------------------------------------------ names and types
 
-    private static string Id(string name) => Keywords.Contains(name) ? name + "_" : name;
+    internal static string Id(string name) => Keywords.Contains(name) ? name + "_" : name;
 
     /// <summary>The Java field name of a field or case, avoiding generated members.</summary>
     private string Member(string name) => Reserved.Contains(name) || ReservedMembers.Contains(name) ? name + "Value" : Id(name);

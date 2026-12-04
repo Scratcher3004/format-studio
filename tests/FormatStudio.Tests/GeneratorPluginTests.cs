@@ -81,7 +81,7 @@ public class GeneratorPluginTests
         Assert.Equal(["ranges"], sketch.Options.Select(o => o.Key));
         Assert.Equal(["plugins/Sketch.dll"], sketch.Files);
         // The built-in generators come first, and other projects don't see the plugin's.
-        Assert.Equal(["csharp", "csharp-stream", "java-stream", "c", "sketch"], project.Generators.All.Select(g => g.Name));
+        Assert.Equal(["csharp", "csharp-stream", "java-stream", "c", "java-memory", "glsl", "sketch"], project.Generators.All.Select(g => g.Name));
         Assert.Null(CodeGenerators.BuiltIn.Find("sketch"));
 
         var target = project.Settings.Codegen.Single();
@@ -135,7 +135,7 @@ public class GeneratorPluginTests
         var project = FormatProject.Load(folder);
         AssertNoErrors(project);
         var warnings = project.Diagnostics.Where(d => d.Severity == Severity.Warning).Select(d => d.Message).ToList();
-        Assert.Contains(warnings, w => w.StartsWith("Unknown generator 'rust' in the codegen of rgb (csharp, csharp-stream, java-stream, c, sketch)", StringComparison.Ordinal));
+        Assert.Contains(warnings, w => w.StartsWith("Unknown generator 'rust' in the codegen of rgb (csharp, csharp-stream, java-stream, c, java-memory, glsl, sketch)", StringComparison.Ordinal));
         Assert.Contains(warnings, w => w.Contains("skipCodegen names 'nowhere'"));
         Assert.DoesNotContain(warnings, w => w.Contains("'sketch'"));
     }

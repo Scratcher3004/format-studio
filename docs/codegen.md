@@ -22,15 +22,17 @@ codegen:
 | `csharp-stream` | C# (streams) | Reader and writer classes over `System.IO.Stream`. See [C#](csharp.md). |
 | `java-stream` | Java 8+ (streams) | `FormatReader`/`FormatWriter` over `InputStream`/`OutputStream`. See [Java](java.md). |
 | `c` | C11 | Structs with `Name_read` and `Name_write` over memory buffers and an arena. See [C](c.md). |
+| `java-memory` | Java 22+ (memory) | In-place accessors over `MemorySegment`, for fixed layouts only. See [memory layouts](memory.md). |
+| `glsl` | GLSL (std430) | Structs, sizes and offsets of fixed layouts for shaders. See [memory layouts](memory.md). |
 | `netty` | Java 16+ (Minecraft) | Records with Minecraft `StreamCodec`s; a generator of the `minecraft` library. See [netty](netty.md). |
 
 Projects and libraries can add generators of their own from .NET plugins (see [writing a code
 generator](generators.md#using-a-generator-in-a-project)). `format-studio generators --verbose` lists the project's
 generators with all their options. Unknown options are reported as
 warnings. `format-studio show <type> --target <target|generator>` prints the code of one type, `format-studio generate`
-writes the targets.
+writes the targets, and `format-studio generate --check` fails when their output isn't up to date, without writing.
 
-All generators share the same model: one file per definition (aliases are inlined; C has a header and a source file), a
+All generators except the two [memory generators](memory.md) share the same model: one file per definition (aliases are inlined; C has a header and a source file), a
 registry with the packet id dispatch (with [protocols](dsl.md#protocols), a nested class per protocol in the registry
 class, e.g. `Packets.LoginServerbound`; in C functions named after it, `Packets_LoginServerbound_dispatch`), and the
 same treatment of computed, const and conditional fields, `until` arrays, external and string tags,

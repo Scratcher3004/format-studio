@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.Memory;
 using FormatStudio.Model;
 using FormatStudio.Projects;
 using FormatStudio.Runtime;
@@ -794,7 +795,8 @@ public class CodegenTests
     public void GeneratedFilesKnowTheirType()
     {
         var project = FormatProject.Load(TestPaths.JavaSample);
-        foreach (var generator in CodeGenerators.BuiltIn.All)
+        // The memory generators only take fixed layouts, which this sample isn't (see MemoryGeneratorTests).
+        foreach (var generator in CodeGenerators.BuiltIn.All.Where(g => g is not (JavaMemoryGenerator or GlslGenerator)))
         {
             var output = CodeGeneration.Generate(project, CodeGeneration.DefaultTarget(generator));
             Assert.NotNull(output.FileOf("Slot"));

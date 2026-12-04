@@ -13,6 +13,9 @@ public sealed class GeneratedOutput
     public List<GeneratedFile> Files { get; } = [];
     public DiagnosticBag Diagnostics { get; } = [];
 
+    /// <summary>The code of definitions which don't have files of their own (all in one file), by qualified name.</summary>
+    public Dictionary<string, string> Fragments { get; } = new(StringComparer.Ordinal);
+
     /// <summary>The (first) file generated from a definition, or null (aliases are inlined, definitions with skipCodegen are skipped).</summary>
     public GeneratedFile? FileOf(string typeName) => Files.FirstOrDefault(f => f.TypeName == typeName);
 
@@ -25,7 +28,7 @@ public sealed class GeneratedOutput
     /// </summary>
     public string? CodeOf(string typeName) => FilesOf(typeName) switch
     {
-        [] => null,
+        [] => Fragments.GetValueOrDefault(typeName),
         [var file] => file.Content,
         var files => string.Join("\n", files.Select(f => $"// {f.Path}\n{f.Content}")),
     };
@@ -150,14 +153,60 @@ public static class CodeGeneration
         if (depth == 0) throw new FormatDefinitionException("The output folder can't be the project folder itself");
     }
 
-    public static WriteSummary Write(FormatProject project, CodegenTarget target, GeneratedOutput output, bool clean = true)
+    /// <summary>The full path of a target's output folder, which has to be inside the project folder.</summary>
+    private static string OutputDirectory(FormatProject project, CodegenTarget target)
     {
-        var generator = project.Generators.Get(target.Generator);
-        var marker = generator.Marker;
         var directory = project.Sandbox.Check(Path.GetFullPath(target.Output, project.Directory));
         var projectDirectory = Path.GetFullPath(project.Directory) + Path.DirectorySeparatorChar;
         if (!(directory + Path.DirectorySeparatorChar).StartsWith(projectDirectory, StringComparison.Ordinal))
             throw new FormatDefinitionException($"The output folder {directory} is outside the project folder {project.Directory}");
+        return directory;
+    }
+
+    /// <summary>The generated files of a folder which are not among the current ones.</summary>
+    private static List<string> Stale(FormatProject project, string directory, string marker, IReadOnlySet<string> current)
+    {
+        var stale = new List<string>();
+        if (!Directory.Exists(directory)) return stale;
+        foreach (var path in project.Sandbox.EnumerateFiles(directory, recursive: true))
+        {
+            if (current.Contains(Path.GetFullPath(path))) continue;
+            using var reader = new StreamReader(path);
+            var buffer = new char[marker.Length];
+            if (reader.ReadBlock(buffer) == buffer.Length && new string(buffer) == marker) stale.Add(path);
+        }
+
+        return stale;
+    }
+
+    /// <summary>
+    /// How a target's output folder differs from <paramref name="output"/>, one line per file that
+    /// <see cref="Write"/> would write or delete; empty when it is up to date. Line endings don't count, so that a
+    /// checkout which converts them is up to date. Nothing is written.
+    /// </summary>
+    public static IReadOnlyList<string> Differences(FormatProject project, CodegenTarget target, GeneratedOutput output)
+    {
+        var marker = project.Generators.Get(target.Generator).Marker;
+        var directory = OutputDirectory(project, target);
+        var current = new HashSet<string>(StringComparer.Ordinal);
+        var differences = new List<string>();
+        foreach (var file in output.Files)
+        {
+            var path = project.Sandbox.Check(Path.Combine(directory, file.Path));
+            current.Add(path);
+            if (!File.Exists(path)) differences.Add($"missing: {path}");
+            else if (File.ReadAllText(path).ReplaceLineEndings("\n") != file.Content.ReplaceLineEndings("\n")) differences.Add($"differs: {path}");
+        }
+
+        differences.AddRange(Stale(project, directory, marker, current).Select(path => $"no longer generated: {path}"));
+        return differences;
+    }
+
+    public static WriteSummary Write(FormatProject project, CodegenTarget target, GeneratedOutput output, bool clean = true)
+    {
+        var generator = project.Generators.Get(target.Generator);
+        var marker = generator.Marker;
+        var directory = OutputDirectory(project, target);
 
         var summary = new WriteSummary { OutputDirectory = directory };
         var written = new HashSet<string>(StringComparer.Ordinal);
@@ -186,17 +235,10 @@ public static class CodeGeneration
             summary.Written.Add(path);
         }
 
-        if (clean && Directory.Exists(directory))
+        if (clean)
         {
-            foreach (var path in project.Sandbox.EnumerateFiles(directory, recursive: true).ToList())
+            foreach (var path in Stale(project, directory, marker, written))
             {
-                if (written.Contains(Path.GetFullPath(path))) continue;
-                using (var reader = new StreamReader(path))
-                {
-                    var buffer = new char[marker.Length];
-                    if (reader.ReadBlock(buffer) != buffer.Length || new string(buffer) != marker) continue;
-                }
-
                 File.Delete(path);
                 summary.Deleted.Add(path);
             }
