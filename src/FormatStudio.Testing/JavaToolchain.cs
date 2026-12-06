@@ -35,6 +35,18 @@ public sealed class JavaToolchain(string javac, string java)
         return null;
     }
 
+    /// <summary>The major version of the JDK (e.g. 21), or 0 when <c>javac -version</c> can't be read.</summary>
+    public int Version
+    {
+        get
+        {
+            var (exit, stdout, stderr) = Execute(Javac, ["-version"], null);
+            if (exit != 0) return 0;
+            var match = System.Text.RegularExpressions.Regex.Match(stdout + stderr, @"javac (?:1\.)?(\d+)");
+            return match.Success ? int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        }
+    }
+
     /// <summary>
     /// Writes the generated files and extra sources (default package) to <paramref name="directory"/> and compiles them
     /// for Java 8 (or <paramref name="release"/>) with all lint warnings as errors. Returns the folder with the classes.

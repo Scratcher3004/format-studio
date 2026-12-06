@@ -12,11 +12,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      # For the tests of the generated Java (skipped without a JDK).
+      # For the tests of the generated Java (skipped without a JDK). The java-memory tests need JDK 22 or newer.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
       - run: dotnet build FormatStudio.slnx -c Release
       - run: dotnet test FormatStudio.slnx -c Release --no-build
       # Fails on errors in the project too; the project's fuzz cases replace a roundtrip step. The cases also run

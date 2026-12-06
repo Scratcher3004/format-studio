@@ -43,10 +43,12 @@ public class MemoryGeneratorTests
     private static string Errors(FormatProject project, CodegenTarget target) =>
         string.Join("\n", CodeGeneration.Generate(project, target).Diagnostics.Where(d => d.Severity == Severity.Error));
 
-    private static JavaToolchain Jdk()
+    /// <summary>The JDK, skipping the test when there is none or it is older than <paramref name="minimum"/>.</summary>
+    private static JavaToolchain Jdk(int minimum = 22)
     {
         var java = JavaToolchain.Find();
-        if (java == null) Assert.Skip("No JDK: set JAVA_HOME or FORMAT_STUDIO_JDK, or put javac on the PATH");
+        if (java == null) Assert.Skip(JavaToolchain.Missing);
+        if (java.Version < minimum) Assert.Skip($"The generated Java needs JDK {minimum} or newer (found {java.Version})");
         return java;
     }
 
