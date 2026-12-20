@@ -14,7 +14,7 @@
             }
             @if (Field.Computed != null)
             {
-                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary">computed</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary">@(Field.Virtual ? "virtual" : "computed")</MudChip>
             }
             @if (Field.If != null)
             {
@@ -51,6 +51,13 @@
                     <MudTextField T="string" Value="Field.Computed" ValueChanged="v => Set(() => Field.Computed = v?.Trim() ?? string.Empty)"
                                   Label="Expression" Placeholder="len(items)" HelperText="Calculated when encoding" Variant="Variant.Outlined"
                                   Margin="Margin.Dense" Class="mono" />
+                    <MudSelect T="string" Value="VerifyText" ValueChanged="SetVerify" Label="Verify" Variant="Variant.Outlined"
+                               Margin="Margin.Dense" Dense="true" Style="min-width: 140px; max-width: 160px">
+                        <MudSelectItem Value="@("")">No check</MudSelectItem>
+                        <MudSelectItem Value="@("warn")">Warn</MudSelectItem>
+                        <MudSelectItem Value="@("strict")">Strict</MudSelectItem>
+                    </MudSelect>
+                    <MudSwitch T="bool" Value="Field.Virtual" ValueChanged="v => Set(() => Field.Virtual = v)" Label="Virtual" Color="Color.Primary" Class="mt-1" />
                 }
                 <MudTextField T="string" Value="Field.If" ValueChanged="v => Set(() => Field.If = Blank(v))" Label="Present if"
                               Placeholder="hasData" HelperText="Expression over earlier fields; no presence byte" Variant="Variant.Outlined"
@@ -132,12 +139,18 @@
 
     private enum TypeCategory { Other, Integer, Number, Text, Bytes, List }
 
+    private string VerifyText => Field.Verify is { } check ? TypeExpressions.CheckName(check) : string.Empty;
+
+    private Task SetVerify(string? text) => Set(() => Field.Verify = string.IsNullOrEmpty(text) ? null : TypeExpressions.ParseCheck(text));
+
     private ValueKind KindOfValue => Field.Const != null ? ValueKind.Const : Field.Computed != null ? ValueKind.Computed : ValueKind.Input;
 
     private Task SetValueKind(ValueKind kind) => Set(() =>
     {
         Field.Const = kind == ValueKind.Const ? Field.Const ?? JsonValue.Create(0) : null;
         Field.Computed = kind == ValueKind.Computed ? Field.Computed ?? "" : null;
+        if (kind != ValueKind.Computed) Field.Verify = null;
+        if (kind != ValueKind.Computed) Field.Virtual = false;
         if (kind != ValueKind.Input) Field.Default = null;
     });
 
@@ -161,6 +174,11 @@
                         return primitive.Kind is PrimitiveKind.Bool or PrimitiveKind.Uuid ? TypeCategory.Other
                             : Primitives.IsInteger(primitive.Kind) ? TypeCategory.Integer
                             : TypeCategory.Number;
+                    case BitRegionRef region:
+                        type = region.Inner;
+                        continue;
+                    case BitIntRef or BitVarRef:
+                        return TypeCategory.Integer;
                     case FixedPointRef:
                         return TypeCategory.Number;
                     case StringRef:

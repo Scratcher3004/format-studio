@@ -54,9 +54,16 @@ public static class Simulator
         return new RoundTripResult(type.ToString(), value ?? decoded.Value, bytes, second.Bytes, diagnostics);
     }
 
-    /// <summary>The types fuzzing covers when none are named: the packets, or all structs of a project without packets.</summary>
-    public static IEnumerable<StructDef> FuzzTypes(FormatProject project) =>
-        project.Packets.Any() ? project.Packets : project.Types.Values.OfType<StructDef>().Where(s => s.Params.Count == 0);
+    /// <summary>
+    /// The types fuzzing covers when none are named: the packets, or all structs without parameters of a project without packets.
+    /// Structs made of bits are left out: they only exist inside a bit region (fuzz a struct that has one).
+    /// </summary>
+    public static IEnumerable<StructDef> FuzzTypes(FormatProject project)
+    {
+        if (project.Packets.Any()) return project.Packets;
+        var domains = new Validation.Domains(project);
+        return project.Types.Values.OfType<StructDef>().Where(s => s.Params.Count == 0 && !domains.IsBit(s));
+    }
 
     /// <summary>
     /// The seed of the random value of one iteration for one type. Unlike <see cref="HashCode"/>, which differs from
@@ -69,12 +76,17 @@ public static class Simulator
         return unchecked((int)hash);
     }
 
-    /// <summary>Round-trips random values of each type.</summary>
-    public static IEnumerable<RoundTripResult> Fuzz(FormatProject project, IEnumerable<TypeDef> types, int seed, int iterations)
+    /// <summary>
+    /// Round-trips random values of each type. A seed for which no random value fits (<see cref="NoRandomValueException"/>) is skipped,
+    /// but a type for which every seed is skipped fails: it tested nothing.
+    /// </summary>
+    /// <param name="skipped">Called with a type and the number of its seeds that were skipped, if there were any.</param>
+    public static IEnumerable<RoundTripResult> Fuzz(FormatProject project, IEnumerable<TypeDef> types, int seed, int iterations, Action<string, int>? skipped = null)
     {
         var codec = new Codec(project);
         foreach (var definition in types)
         {
+            var skips = 0;
             for (var i = 0; i < iterations; i++)
             {
                 var type = new NamedRef(definition.Name);
@@ -84,6 +96,12 @@ public static class Simulator
                 try
                 {
                     value = random.Generate(type);
+                }
+                catch (NoRandomValueException)
+                {
+                    // Nothing of this type fits at this seed: not a failure of the format.
+                    skips++;
+                    continue;
                 }
                 catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException)
                 {
@@ -100,15 +118,20 @@ public static class Simulator
 
                 yield return RoundTripValue(codec, type, value) with { Type = definition.Name };
             }
+
+            if (skips == 0) continue;
+            skipped?.Invoke(definition.Name, skips);
+            if (skips < iterations) continue;
+            var none = new DiagnosticBag();
+            none.Error($"No random value fits (all {iterations} seeds skipped)");
+            yield return new RoundTripResult(definition.Name, null, [], null, none);
         }
     }
 
     /// <summary>Tries the bytes against every packet (or every struct if there are no packets), best match first.</summary>
     public static List<IdentifyMatch> Identify(Codec codec, byte[] bytes, IEnumerable<StructDef>? candidates = null)
     {
-        candidates ??= codec.Project.Packets.Any()
-            ? codec.Project.Packets
-            : codec.Project.Types.Values.OfType<StructDef>().Where(s => s.Params.Count == 0);
+        candidates ??= FuzzTypes(codec.Project);
         return candidates
             .Select(candidate => new IdentifyMatch(candidate, codec.Decode(new NamedRef(candidate.Name), bytes)))
             .OrderByDescending(match => match.Score)

@@ -53,7 +53,7 @@ public class NettyGeneratorTests
         var output = CodeGeneration.Generate(project, target);
         Assert.Empty(Errors(output));
         var types = project.Types.Values
-            .Where(d => d is StructDef { Params.Count: 0 } or EnumDef or BitfieldDef || d is VariantDef { Tag: not null })
+            .Where(d => (d is StructDef { Params.Count: 0 } or EnumDef or BitfieldDef || d is VariantDef { Tag: not null }) && !new FormatStudio.Validation.Domains(project).IsBit(d))
             .Select(d => d.Name)
             .Where(name => output.FileOf(name) != null)
             .Order(StringComparer.Ordinal)
@@ -148,6 +148,86 @@ public class NettyGeneratorTests
         Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
     }
 
+    /// <summary>The 24 and 40 bit integers have no ByteBufCodecs codec: a struct holding them gets a manual codec (the Java generator's readers).</summary>
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("manual")]
+    public void OddWidthIntegersGetManualCodecs(string strategy)
+    {
+        var project = Project(("types/Odd.yaml", """
+            struct: Odd
+            fields:
+              - a: u24
+              - b: i24le
+              - c: u40
+              - d: i40le
+              - e: i32
+            """));
+        var failures = CheckAgainstSimulator(project, Target(strategy), 20);
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+    }
+
+    /// <summary>A bit region has no ByteBufCodecs codec: the struct holding it gets a manual codec, and the bits are read like in the Java generator.</summary>
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("manual")]
+    public void BitRegionsGetManualCodecs(string strategy)
+    {
+        var project = Project(
+            ("types/Cell.yaml", """
+                struct: Cell
+                weight: n
+                fields:
+                  - {name: kind, type: {uint: 2}}
+                  - {name: flag, type: bit}
+                  - {name: n, type: {bitvar: 3}}
+                """),
+            ("types/Packed.yaml", """
+                struct: Packed
+                fields:
+                  - a: u8
+                  - {name: cells, type: {bits: {array: Cell, total: 20}, fill: 0xb4, always: true, check: strict}}
+                  - {name: tail, type: {bits: {uint: 5}, fill: 0xb4}}
+                  - b: u16
+                """));
+        var output = CodeGeneration.Generate(project, Target(strategy));
+        Assert.Empty(Errors(output));
+        var packed = output.FileOf("Packed")!.Content;
+        Assert.Contains("public static Packed read(FormatReader reader)", packed, StringComparison.Ordinal);
+        Assert.Contains("new FormatBitReader(", packed, StringComparison.Ordinal);
+        Assert.Contains("CODEC = ", packed, StringComparison.Ordinal);
+        // The bits are no StreamCodec's: no composite, and the cells are no FormatSerializable.
+        Assert.DoesNotContain("composite", packed, StringComparison.Ordinal);
+        Assert.DoesNotContain("FormatSerializable", output.FileOf("Cell")!.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("CODEC", output.FileOf("Cell")!.Content, StringComparison.Ordinal);
+        var failures = CheckAgainstSimulator(project, Target(strategy), 20);
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+    }
+
+    /// <summary>A struct with align fields has no ByteBufCodecs composite: it gets a manual codec, and the record has no component for the padding.</summary>
+    [Theory]
+    [InlineData("auto")]
+    [InlineData("manual")]
+    public void AlignFieldsGetManualCodecs(string strategy)
+    {
+        var project = Project(("types/Padded.yaml", """
+            struct: Padded
+            fields:
+              - a: u8
+              - name: pad
+                type: {align: 4}
+              - b: i32
+              - name: pad2
+                type: {align: 8, from: b, fill: 0xff}
+              - c: u8
+            """));
+        var output = CodeGeneration.Generate(project, Target(strategy));
+        Assert.Empty(Errors(output));
+        Assert.DoesNotContain("pad", output.FileOf("Padded")!.Content.Replace("Padded", ""), StringComparison.Ordinal);
+        var failures = CheckAgainstSimulator(project, Target(strategy), 20);
+        Assert.True(failures.Count == 0, string.Join("\n", failures.Take(20)));
+    }
+
     private static readonly (string, string)[] Payloads =
     [
         ("types/Mode.yaml", """
@@ -211,6 +291,22 @@ public class NettyGeneratorTests
         Assert.Contains("CODEC = NettyFormat.codec(Mode::read, Mode::write);", output.FileOf("Mode")!.Content);
         Assert.Contains(output.Files, f => f.Path == "formatstudio/runtime/NettyFormat.java");
         Assert.Contains(output.Files, f => f.Path == "generated/test/natives/NettyNbt.java");
+    }
+
+    [Fact]
+    public void StructsWithSizesAndChecksumsUseTheManualCodec()
+    {
+        var output = CodeGeneration.Generate(Project(("types/Framed.yaml", """
+            struct: Framed
+            fields:
+              - {name: data, type: "bytes"}
+              - {name: crc, type: u32, computed: "crc32(data)", verify: strict}
+              - {name: size, type: u32, computed: "sizeof(data, crc)"}
+            """)), Target());
+        Assert.Empty(Errors(output));
+        var framed = output.FileOf("Framed")!.Content;
+        Assert.Contains("CODEC = NettyFormat.codec(Framed::read, Framed::write);", framed);
+        Assert.Contains("new java.util.zip.CRC32()", framed);
     }
 
     [Fact]

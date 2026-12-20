@@ -1,0 +1,3 @@
+alias: PadBit
+doc: One bit.
+type: {bits: bit, fill: 0xb4, always: true, check: strict}

@@ -23,6 +23,9 @@ public ref struct FormatReader
     public readonly int Remaining => _data.Length - _position;
     public readonly ReadOnlySpan<byte> RemainingSpan => _data[_position..];
 
+    /// <summary>The most elements an array with a total may have (a guard: elements that weigh nothing could go on forever).</summary>
+    public readonly int MaxCount => 1 << 24;
+
     private ReadOnlySpan<byte> Take(int count)
     {
         if ((uint)count > (uint)Remaining)
@@ -48,6 +51,20 @@ public ref struct FormatReader
     public readonly int CheckCount(ulong count, int minElementSize, int max = int.MaxValue) =>
         CheckCount(count > long.MaxValue ? long.MaxValue : (long)count, minElementSize, max);
 
+    private uint ReadU24(bool big)
+    {
+        var bytes = Take(3);
+        return big ? (uint)(bytes[0] << 16 | bytes[1] << 8 | bytes[2]) : (uint)(bytes[2] << 16 | bytes[1] << 8 | bytes[0]);
+    }
+
+    private ulong ReadU40(bool big)
+    {
+        var bytes = Take(5);
+        ulong value = 0;
+        for (var i = 0; i < 5; i++) value |= (ulong)bytes[big ? 4 - i : i] << (8 * i);
+        return value;
+    }
+
     public bool ReadBool() => Take(1)[0] != 0;
     public byte ReadU8() => Take(1)[0];
     public sbyte ReadI8() => (sbyte)Take(1)[0];
@@ -56,10 +73,18 @@ public ref struct FormatReader
     public ushort ReadU16BE() => BinaryPrimitives.ReadUInt16BigEndian(Take(2));
     public short ReadI16LE() => BinaryPrimitives.ReadInt16LittleEndian(Take(2));
     public short ReadI16BE() => BinaryPrimitives.ReadInt16BigEndian(Take(2));
+    public uint ReadU24LE() => ReadU24(false);
+    public uint ReadU24BE() => ReadU24(true);
+    public int ReadI24LE() => unchecked((int)(ReadU24(false) << 8) >> 8);
+    public int ReadI24BE() => unchecked((int)(ReadU24(true) << 8) >> 8);
     public uint ReadU32LE() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
     public uint ReadU32BE() => BinaryPrimitives.ReadUInt32BigEndian(Take(4));
     public int ReadI32LE() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
     public int ReadI32BE() => BinaryPrimitives.ReadInt32BigEndian(Take(4));
+    public ulong ReadU40LE() => ReadU40(false);
+    public ulong ReadU40BE() => ReadU40(true);
+    public long ReadI40LE() => unchecked((long)(ReadU40(false) << 24) >> 24);
+    public long ReadI40BE() => unchecked((long)(ReadU40(true) << 24) >> 24);
     public ulong ReadU64LE() => BinaryPrimitives.ReadUInt64LittleEndian(Take(8));
     public ulong ReadU64BE() => BinaryPrimitives.ReadUInt64BigEndian(Take(8));
     public long ReadI64LE() => BinaryPrimitives.ReadInt64LittleEndian(Take(8));
@@ -185,6 +210,20 @@ public ref struct FormatReader
     {
         var offset = _position;
         TextCodec.CheckFill(Take(Remaining), pattern, check, offset);
+    }
+
+    /// <summary>
+    /// Reads the padding of an align field: the bytes up to the next multiple of <paramref name="to"/>, counted from
+    /// <paramref name="start"/> (an earlier <see cref="Position"/>). With <paramref name="strict"/>, bytes that don't repeat
+    /// <paramref name="fill"/> are rejected. A <paramref name="max"/> of 0 or more is the most bytes the content before the
+    /// padding may take.
+    /// </summary>
+    public void Align(long start, int to, ReadOnlySpan<byte> fill, bool strict, long max)
+    {
+        var content = Position - start;
+        if (max >= 0 && content > max) throw new FormatDataException($"The content is {content} bytes, but the region can have at most {max}");
+        var offset = Position;
+        TextCodec.CheckFill(Take((int)((to - content % to) % to)), fill, strict, offset);
     }
 
     public byte[] ReadBytes(int count) => Take(count).ToArray();

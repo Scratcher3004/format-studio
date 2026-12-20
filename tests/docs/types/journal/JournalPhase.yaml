@@ -1,0 +1,6 @@
+enum: JournalPhase
+type: i32
+allowUnknown: true
+values:
+  clear: 0
+  prepared: 1

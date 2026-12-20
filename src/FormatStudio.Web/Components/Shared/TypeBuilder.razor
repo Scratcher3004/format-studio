@@ -102,7 +102,7 @@
                 <LengthEditor Value="bytes.Length" ValueChanged="l => Changed(new BytesRef(l))" AllowZero="true" />
                 break;
             case ArrayRef array:
-                <LengthEditor Value="array.Length" ValueChanged="l => Changed(array with { Length = l })" Label="Count" AllowUntil="true" />
+                <LengthEditor Value="array.Length" ValueChanged="l => Changed(array with { Length = l })" Label="Count" AllowUntil="true" AllowTotal="true" />
                 break;
             case MapRef map:
                 <LengthEditor Value="map.Length" ValueChanged="l => Changed(map with { Length = l })" Label="Count" />
@@ -127,6 +127,59 @@
                         }
                     </MudSelect>
                 }
+                break;
+            case AlignRef align:
+                <MudNumericField T="int" Value="@align.To" ValueChanged="@(n => Changed(align with { To = n }))" Label="@("Multiple of (bytes)")" Min="2"
+                                 Max="1048576" Variant="@Variant.Outlined" Margin="@Margin.Dense" Style="@("max-width: 160px")" />
+                <MudTextField T="string" Value="@align.From" ValueChanged="@(f => Changed(align with { From = Blank(f) }))" Label="@("From field")"
+                              Placeholder="@("struct start")" Variant="@Variant.Outlined" Margin="@Margin.Dense" Class="@("mono")" Style="@("max-width: 160px")" />
+                <MudTextField T="string" Value="@(align.Fill is { } alignFill ? TypeExpressions.FormatFill(alignFill) : "")" ValueChanged="@(f => SetFill(align, f))"
+                              Label="@("Fill")" Placeholder="@("zero")" HelperText="@("zero, a byte (0xff) or a pattern (0xdead)")" Variant="@Variant.Outlined"
+                              Margin="@Margin.Dense" Class="@("mono")" Style="@("max-width: 160px")" />
+                <MudSelect T="PaddingCheck?" Value="@align.Check" ValueChanged="@(c => Changed(align with { Check = c }))" Label="@("Check")"
+                           Variant="@Variant.Outlined" Margin="@Margin.Dense" Dense="@true" Style="@("min-width: 120px; max-width: 140px")"
+                           ToStringFunc="@(c => c is { } check ? TypeExpressions.CheckName(check) : "Default")">
+                    <MudSelectItem T="PaddingCheck?" Value="@((PaddingCheck?)null)">Default</MudSelectItem>
+                    @foreach (var check in Enum.GetValues<PaddingCheck>())
+                    {
+                        <MudSelectItem T="PaddingCheck?" Value="@check">@TypeExpressions.CheckName(check)</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudNumericField T="int?" Value="@align.Max" ValueChanged="@(m => Changed(align with { Max = m }))" Label="@("Max content bytes")" Min="@((int?)0)"
+                                 Clearable="@true" Variant="@Variant.Outlined" Margin="@Margin.Dense" Style="@("max-width: 160px")" />
+                break;
+            case BitIntRef bitInt:
+                <MudSwitch T="bool" Value="@bitInt.Signed" ValueChanged="@(s => Changed(bitInt with { Signed = s, Excess = s ? 0 : bitInt.Excess }))" Label="@("Signed")"
+                           Color="@Color.Primary" Class="@("mt-1")" />
+                <MudTextField T="string" Value="@bitInt.WidthExpr" ValueChanged="@(w => Changed(bitInt with { WidthExpr = w?.Trim() ?? string.Empty }))" Label="@("Bits")"
+                              Placeholder="@("4 or width")" HelperText="@("A number, or an expression over parameters and earlier fields")" Variant="@Variant.Outlined"
+                              Margin="@Margin.Dense" Class="@("mono")" Style="@("max-width: 200px")" Error="@string.IsNullOrWhiteSpace(bitInt.WidthExpr)" />
+                @if (!bitInt.Signed)
+                {
+                    <MudNumericField T="long" Value="@bitInt.Excess" ValueChanged="@(k => Changed(bitInt with { Excess = k }))" Label="@("Excess (bias)")"
+                                     HelperText="@("The bits hold the value plus this")" Variant="@Variant.Outlined" Margin="@Margin.Dense" Style="@("max-width: 160px")" />
+                }
+                break;
+            case BitVarRef bitVar:
+                <MudNumericField T="int" Value="@bitVar.Group" ValueChanged="@(g => Changed(bitVar with { Group = g }))" Label="@("Bits per group")" Min="1" Max="7"
+                                 Variant="@Variant.Outlined" Margin="@Margin.Dense" Style="@("max-width: 140px")" />
+                <MudNumericField T="int" Value="@bitVar.Max" ValueChanged="@(m => Changed(bitVar with { Max = m }))" Label="@("Max bits")" Min="1" Max="64"
+                                 Variant="@Variant.Outlined" Margin="@Margin.Dense" Style="@("max-width: 140px")" />
+                break;
+            case BitRegionRef region:
+                <MudTextField T="string" Value="@(region.Fill == 0 ? "" : TypeExpressions.FormatFill(region.Fill.ToString("x2")))" ValueChanged="@(f => SetFill(region, f))"
+                              Label="@("Fill")" Placeholder="@("zero")" HelperText="@("zero or a byte (0xb4); its leading bits pad the end")" Variant="@Variant.Outlined"
+                              Margin="@Margin.Dense" Class="@("mono")" Style="@("max-width: 160px")" />
+                <MudSwitch T="bool" Value="@region.Always" ValueChanged="@(a => Changed(region with { Always = a }))" Label="@("Always pad")" Color="@Color.Primary" Class="@("mt-1")" />
+                <MudSelect T="PaddingCheck?" Value="@region.Check" ValueChanged="@(c => Changed(region with { Check = c }))" Label="@("Check")"
+                           Variant="@Variant.Outlined" Margin="@Margin.Dense" Dense="@true" Style="@("min-width: 120px; max-width: 140px")"
+                           ToStringFunc="@(c => c is { } check ? TypeExpressions.CheckName(check) : "Default")">
+                    <MudSelectItem T="PaddingCheck?" Value="@((PaddingCheck?)null)">Default</MudSelectItem>
+                    @foreach (var check in Enum.GetValues<PaddingCheck>())
+                    {
+                        <MudSelectItem T="PaddingCheck?" Value="@check">@TypeExpressions.CheckName(check)</MudSelectItem>
+                    }
+                </MudSelect>
                 break;
             case FixedPointRef fixedPoint:
                 <PrimitivePicker Value="fixedPoint.Base" ValueChanged="p => Changed(fixedPoint with { Base = p })" Label="Stored as" IntegersOnly="true" />
@@ -188,6 +241,11 @@
                 <TypeBuilder Value="sized.Inner" ValueChanged="t => Changed(sized with { Inner = t })" Label="Content" TypeNames="TypeNames" Find="Find" Natives="@Natives" />
             </div>
             break;
+        case BitRegionRef region:
+            <div class="type-nested">
+                <TypeBuilder Value="region.Inner" ValueChanged="t => Changed(region with { Inner = t })" Label="Content" TypeNames="TypeNames" Find="Find" Natives="@Natives" />
+            </div>
+            break;
         case MapRef map:
             <div class="type-nested">
                 <TypeBuilder Value="map.Key" ValueChanged="t => Changed(map with { Key = t })" Label="Key" TypeNames="TypeNames" Find="Find" Natives="@Natives" />
@@ -225,7 +283,7 @@
 
     private string? _textError;
 
-    private enum Kind { Primitive, Reference, String, Bytes, Array, Optional, Map, Sized, FixedPoint, Native }
+    private enum Kind { Primitive, Reference, String, Bytes, Array, Optional, Map, Sized, Align, Bit, BitInt, BitVar, BitRegion, FixedPoint, Native }
 
     private static string KindName(Kind kind) => kind switch
     {
@@ -233,6 +291,9 @@
         Kind.Reference => "Other type",
         Kind.FixedPoint => "Fixed point",
         Kind.Native => "Native (NBT, ...)",
+        Kind.BitInt => "Bit integer",
+        Kind.BitVar => "Bit varint",
+        Kind.BitRegion => "Bit region",
         _ => kind.ToString(),
     };
 
@@ -246,6 +307,11 @@
         OptionalRef => Kind.Optional,
         MapRef => Kind.Map,
         SizedRef => Kind.Sized,
+        AlignRef => Kind.Align,
+        BitRef => Kind.Bit,
+        BitIntRef => Kind.BitInt,
+        BitVarRef => Kind.BitVar,
+        BitRegionRef => Kind.BitRegion,
         FixedPointRef => Kind.FixedPoint,
         _ => Kind.Native,
     };
@@ -298,6 +364,7 @@
         ArrayRef array => array.Element,
         OptionalRef optional => optional.Inner,
         SizedRef sized => sized.Inner,
+        BitRegionRef region => region.Inner,
         MapRef map => map.Value,
         _ => null,
     };
@@ -320,6 +387,11 @@
             Kind.Optional => new OptionalRef(Value),
             Kind.Map => new MapRef(new StringRef(null, LengthSpec.Default), Value, LengthSpec.Default),
             Kind.Sized => new SizedRef(Value, LengthSpec.Default),
+            Kind.Align => new AlignRef(4),
+            Kind.Bit => new BitRef(),
+            Kind.BitInt => new BitIntRef("1"),
+            Kind.BitVar => new BitVarRef(3),
+            Kind.BitRegion => new BitRegionRef(Value),
             Kind.FixedPoint => new FixedPointRef(new PrimitiveRef(PrimitiveKind.I32), 5),
             _ => NewNative(Natives.All.FirstOrDefault()?.Name ?? "nbt"),
         });
@@ -381,6 +453,7 @@
         ArrayRef array => array with { Element = Resolve(array.Element) },
         OptionalRef optional => new OptionalRef(Resolve(optional.Inner)),
         SizedRef sized => sized with { Inner = Resolve(sized.Inner) },
+        BitRegionRef region => region with { Inner = Resolve(region.Inner) },
         MapRef map => map with { Key = Resolve(map.Key), Value = Resolve(map.Value) },
         _ => type,
     };
@@ -394,6 +467,35 @@
         try
         {
             return Changed(sized with { Fill = TypeExpressions.ParseFill(text.Trim()) });
+        }
+        catch (FormatException)
+        {
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>The fill of an align field; empty is zero, text that isn't a pattern is ignored.</summary>
+    private Task SetFill(AlignRef align, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Changed(align with { Fill = null });
+        try
+        {
+            return Changed(align with { Fill = TypeExpressions.ParseFill(text.Trim()) });
+        }
+        catch (FormatException)
+        {
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>The fill of a bit region: one byte; empty is zero, text that isn't a byte is ignored.</summary>
+    private Task SetFill(BitRegionRef region, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Changed(region with { Fill = 0 });
+        try
+        {
+            var fill = TypeExpressions.ParseFill(text.Trim());
+            return fill.Length == 2 ? Changed(region with { Fill = Convert.ToByte(fill, 16) }) : Task.CompletedTask;
         }
         catch (FormatException)
         {

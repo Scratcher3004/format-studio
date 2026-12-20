@@ -1,0 +1,8 @@
+enum: Rotation
+type: u8
+doc: Quarter turns.
+values:
+  none: 0
+  quarter: 1
+  half: 2
+  three: 3

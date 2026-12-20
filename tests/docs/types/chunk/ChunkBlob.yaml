@@ -1,0 +1,13 @@
+struct: ChunkBlob
+doc: >
+  A chunk as it is stored in the section files: its version, the Minecraft version it was saved with, the compression and the
+  data, zero padded to whole blocks of 512 bytes (the padding is not checked).
+fields:
+  - {name: version, type: varint32, min: 1, max: 3}
+  - {name: minecraftVersion, type: Utf}
+  - {name: compression, type: u8, max: 3, doc: "0 none, 1 Zstd, 2 Snappy, 3 ZLib. Only 0 can be read."}
+  - {name: compressedLength, type: i32, if: "compression != 0"}
+  - {name: uncompressedLength, type: i32, if: "compression != 0"}
+  - {name: data, type: "ChunkData(version, false)", if: "compression == 0"}
+  - {name: compressedData, type: {bytes: compressedLength}, if: "compression != 0"}
+  - {name: padding, type: {align: 512, check: ignore}}

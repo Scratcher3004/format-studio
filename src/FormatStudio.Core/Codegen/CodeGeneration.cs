@@ -16,6 +16,20 @@ public sealed class GeneratedOutput
     /// <summary>The code of definitions which don't have files of their own (all in one file), by qualified name.</summary>
     public Dictionary<string, string> Fragments { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Paths (as in <see cref="GeneratedFile.Path"/>) of files the generator couldn't produce this time, e.g. a document with
+    /// an error. They are current as far as <see cref="CodeGeneration.Write"/>, <see cref="CodeGeneration.Differences"/> and the
+    /// removal of stale files go: whatever is there stays untouched, so a good file isn't replaced by a broken one or deleted.
+    /// </summary>
+    public HashSet<string> Retained { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Set when the generator couldn't tell which files the target has, e.g. for a wrong option or templates it couldn't find. Files it
+    /// made are still written, but <see cref="CodeGeneration.Write"/> and <see cref="CodeGeneration.Differences"/> leave the other generated
+    /// files alone instead of taking them for stale, so that an error doesn't delete good output.
+    /// </summary>
+    public bool Incomplete { get; set; }
+
     /// <summary>The (first) file generated from a definition, or null (aliases are inlined, definitions with skipCodegen are skipped).</summary>
     public GeneratedFile? FileOf(string typeName) => Files.FirstOrDefault(f => f.TypeName == typeName);
 
@@ -97,6 +111,7 @@ public static class CodeGeneration
         {
             // An invalid option value.
             output = new GeneratedOutput();
+            output.Incomplete = true;
             output.Diagnostics.Error($"Target '{target.Name}': {e.Message}");
         }
 
@@ -163,6 +178,29 @@ public static class CodeGeneration
         return directory;
     }
 
+    /// <summary>
+    /// The full path of a generated file in the output folder. A path that is rooted or leaves the folder (<c>..</c>) is a
+    /// bug of the generator, and refused rather than written: generators only write inside the output folder.
+    /// </summary>
+    private static string CheckedPath(string directory, string relative)
+    {
+        // A colon is a drive prefix (C:/x), which only Windows takes as rooted, or a stream name: not a path in the folder on any system.
+        if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative) || relative.StartsWith('/') || relative.StartsWith('\\')
+            || relative.Contains(':') || relative.Split('/', '\\').Contains(".."))
+            throw new FormatDefinitionException($"The generated path '{relative}' isn't a path inside the output folder");
+        var path = Path.GetFullPath(Path.Combine(directory, relative));
+        if (!path.StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new FormatDefinitionException($"The generated path '{relative}' is outside the output folder {directory}");
+        return path;
+    }
+
+    /// <summary>The full paths of the files and the retained paths of an output, all checked: the first bad one throws before anything is done.</summary>
+    private static (List<string> Files, List<string> Retained) Paths(FormatProject project, string directory, GeneratedOutput output) =>
+    (
+        output.Files.Select(file => project.Sandbox.Check(CheckedPath(directory, file.Path))).ToList(),
+        output.Retained.Order(StringComparer.Ordinal).Select(path => project.Sandbox.Check(CheckedPath(directory, path))).ToList()
+    );
+
     /// <summary>The generated files of a folder which are not among the current ones.</summary>
     private static List<string> Stale(FormatProject project, string directory, string marker, IReadOnlySet<string> current)
     {
@@ -188,17 +226,18 @@ public static class CodeGeneration
     {
         var marker = project.Generators.Get(target.Generator).Marker;
         var directory = OutputDirectory(project, target);
-        var current = new HashSet<string>(StringComparer.Ordinal);
+        var paths = Paths(project, directory, output);
+        var current = new HashSet<string>(paths.Retained.Concat(paths.Files), StringComparer.Ordinal);
         var differences = new List<string>();
-        foreach (var file in output.Files)
+        for (var i = 0; i < output.Files.Count; i++)
         {
-            var path = project.Sandbox.Check(Path.Combine(directory, file.Path));
-            current.Add(path);
+            var file = output.Files[i];
+            var path = paths.Files[i];
             if (!File.Exists(path)) differences.Add($"missing: {path}");
             else if (File.ReadAllText(path).ReplaceLineEndings("\n") != file.Content.ReplaceLineEndings("\n")) differences.Add($"differs: {path}");
         }
 
-        differences.AddRange(Stale(project, directory, marker, current).Select(path => $"no longer generated: {path}"));
+        if (!output.Incomplete) differences.AddRange(Stale(project, directory, marker, current).Select(path => $"no longer generated: {path}"));
         return differences;
     }
 
@@ -208,12 +247,14 @@ public static class CodeGeneration
         var marker = generator.Marker;
         var directory = OutputDirectory(project, target);
 
+        // Every path is checked before the first file is written, so that a bad one leaves the folder as it was.
+        var paths = Paths(project, directory, output);
         var summary = new WriteSummary { OutputDirectory = directory };
-        var written = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var file in output.Files)
+        var written = new HashSet<string>(paths.Retained.Concat(paths.Files), StringComparer.Ordinal);
+        for (var i = 0; i < output.Files.Count; i++)
         {
-            var path = project.Sandbox.Check(Path.Combine(directory, file.Path));
-            written.Add(path);
+            var file = output.Files[i];
+            var path = paths.Files[i];
             if (File.Exists(path))
             {
                 var existing = File.ReadAllText(path);
@@ -235,7 +276,7 @@ public static class CodeGeneration
             summary.Written.Add(path);
         }
 
-        if (clean)
+        if (clean && !output.Incomplete)
         {
             foreach (var path in Stale(project, directory, marker, written))
             {

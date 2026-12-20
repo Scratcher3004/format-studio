@@ -44,7 +44,7 @@ Arguments are completed as for `nbt`: from the reference, then `defaults.rgb` in
 default. The templates take the placeholders described in [code generation](codegen.md#native-types): `{{reader}}`,
 `{{writer}}`, `{{value}}`, `{{namespace}}`, `{{runtime}}`, `{{reader-type}}`, `{{writer-type}}`, `{{exception-type}}` (C# runtime files) and the arguments by name (`{{order}}`,
 `{{order:pascal}}`). In C, `{{reader}}` and `{{writer}}` are pointers, `{{namespace}}` is the target's `prefix` and `{{runtime}}`
-the path of the runtime header as the files in `natives/` include it (see [C](c.md#native-types-and-bindings)). A generator the declaration has no `codegen` for asks the plugin class (`Codegen(generator)`).
+the path of the runtime header as the files in `natives/` include it (see [C](c.md#native-types-and-bindings)). A generator the declaration has no `codegen` for asks the plugin class (`Codegen(generator)`). The files listed under `files` take the same placeholders (a Java file starts with `package {{namespace}};` and imports `{{runtime}}.FormatReader`, so that it fits the `package` and `runtimePackage` of the target).
 
 Two native types can't have the same name, also not one from the `minecraft` library or another library, and no definition can be
 named like a native type. `format-studio natives` lists the native types a project can use and where they come from.
@@ -90,6 +90,19 @@ public sealed class RgbType : INativeType
 
 `GeneratedCodeVerifier` checks the generated code of a project that uses the type against the plugin, like any other
 type (see [code generation](codegen.md#checking-generated-code)).
+
+## Natives without a plugin
+
+A declaration without `plugin` is fine when the simulator doesn't need to understand the type: the type has no decoding, encoding or
+random values, so cases that read or write one can't run in the simulator (mark them with `skip` and the bytes they will have) and
+structs that hold one fail in fuzz cases and in `roundtrip` (they report that the type has no plugin), but checking, code generation and the structure around it work. Its code can then keep the value
+as it is on the wire: a type of `byte[]` in Java, whose read code is a small scanner that finds the end of the value and copies the bytes
+it reads, and whose write code checks that the bytes are exactly one value. The
+MCCS project does this for `onbt` (an NBT value) and `mccsNamedPalette` (a block palette of ring buffer strings, the state of which belongs
+to one value and is not needed to find its end except for counting the strings); see `src/main/formats/mccs/types/nbt` and `types/chunk`.
+A scanner has to read exactly the bytes of its value even from a reader of unknown length (generated code is checked that way), so it
+copies what it reads, instead of looking at the reader's remaining bytes. A type argument can't use the fields around the type, so a
+count that the value needs (the palette's namespaces) is part of the value.
 
 ## Type parameters
 

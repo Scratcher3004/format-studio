@@ -30,7 +30,9 @@
         return classes;
     }
 
-    private string? Title(int offset) => Root?.At(offset) is { } node ? $"{node.Path}: {node.Type} {node.Display}" : null;
+    private string? Title(int offset) => Root?.At(offset) is { } node
+        ? $"{node.Path}: {node.Type} {node.Display}" + (node.BitOffset is { } bit ? $" (bits {bit}..{bit + node.BitLength - 1})" : "")
+        : null;
 
     private Task Select(int offset) => SelectedChanged.InvokeAsync(Root?.At(offset));
 

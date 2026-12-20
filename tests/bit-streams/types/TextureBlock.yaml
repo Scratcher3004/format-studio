@@ -1,0 +1,4 @@
+struct: TextureBlock
+params: {cells: u32}
+fields:
+  - {name: runs, type: {array: TextureRun, total: cells}}

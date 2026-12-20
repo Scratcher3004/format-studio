@@ -1,0 +1,3 @@
+alias: PadUint64
+doc: uint 64.
+type: {bits: {uint: 64}, fill: 0xb4, always: true, check: strict}

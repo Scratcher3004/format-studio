@@ -149,11 +149,18 @@ public class MemoryGeneratorTests
     [InlineData("  - n: u8\n  - {name: a, type: u8, if: \"n > 0\"}\n", "is conditional")]
     [InlineData("  - n: u8\n  - {name: a, type: u8, computed: \"n\"}\n", "is computed")]
     [InlineData("  - a: u8[eof]\n  - b: u8\n", "has to be the last field")]
+    [InlineData("  - a: u24\n", "has the type u24: an odd-width integer has no aligned memory layout")]
+    [InlineData("  - a: i24be\n", "has the type i24be: an odd-width integer has no aligned memory layout")]
+    [InlineData("  - a: u40[2]\n", "has the type u40: an odd-width integer has no aligned memory layout")]
+    [InlineData("  - a: Wide\n", "has the type u40be: an odd-width integer has no aligned memory layout")]
+    [InlineData("  - {name: a, type: {type: Tiny, as: i40}}\n", "has the type i40: an odd-width integer has no aligned memory layout")]
     [InlineData("  - a: Open\n", "runtime array leaves it without a size")]
     [InlineData("  - a: Open[eof]\n", "runtime array leaves it without a size")]
+    [InlineData("  - x: u8\n  - {name: pad, type: {align: 4}}\n", "is an align field; a memory layout has no padding of its own")]
     public void UnsupportedFieldsAreErrors(string fields, string expected)
     {
-        var project = Little(("Open.yaml", "struct: Open\nfields:\n  - rest: u8[eof]\n"), ("A.yaml", "struct: A\nfields:\n" + fields));
+        var project = Little(("Open.yaml", "struct: Open\nfields:\n  - rest: u8[eof]\n"), ("A.yaml", "struct: A\nfields:\n" + fields),
+            ("Wide.yaml", "enum: Wide\ntype: u40be\nvalues:\n  a: 1\n"), ("Tiny.yaml", "enum: Tiny\ntype: u8\nvalues:\n  a: 1\n"));
         foreach (var target in new[] { Java(), Target("glsl") }) Assert.Contains(expected, Errors(project, target));
     }
 

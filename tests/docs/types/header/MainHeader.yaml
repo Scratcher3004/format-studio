@@ -1,0 +1,11 @@
+struct: MainHeader
+doc: The first 32 bytes of world.mccs.
+fields:
+  - {name: magic, type: i32, const: 0x4d434353, doc: "MCCS as ASCII."}
+  - {name: headerVersion, type: i32, min: 1, max: 3, doc: "The version the file was last saved in."}
+  - {name: oldestVersion, type: i32, min: 1, doc: "The oldest data version that might still be present in any part of any file."}
+  - {name: mcVersion, type: FixedString7}
+  - {name: multiFile, type: u8, doc: "Whether some chunks were stored in section files."}
+  - {name: nbtAddress, type: BlockAddress, doc: "The world NBT block; 0 for none. Patched in place at file offset 21."}
+  - {name: journalBlock, type: BlockAddress, doc: "The main journal, 8 in new files; 0 for none. Patched at file offset 26."}
+  - {name: reserved, type: u8}

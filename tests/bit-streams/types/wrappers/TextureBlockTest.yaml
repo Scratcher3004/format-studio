@@ -1,0 +1,4 @@
+struct: TextureBlockTest
+doc: Test-only wrapper of a 4 by 4 layer; the texture runs are bytes, a total array in the byte domain.
+fields:
+  - {name: block, type: "TextureBlock(16)"}

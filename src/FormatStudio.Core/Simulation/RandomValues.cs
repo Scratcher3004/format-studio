@@ -7,6 +7,12 @@ using FormatStudio.Projects;
 namespace FormatStudio.Simulation;
 
 /// <summary>
+/// No random value of a type fits, e.g. no element of a list with a <c>total</c> brings the weights to the total exactly. It is no
+/// failure of the format: a fuzz run skips the seed.
+/// </summary>
+public sealed class NoRandomValueException(string message) : Exception(message);
+
+/// <summary>
 /// Generates random values that fit a type: numbers within the wire range and field constraints, short strings and
 /// collections, conditions and external tags that agree with earlier fields.
 /// </summary>
@@ -32,6 +38,9 @@ public sealed class RandomValues
     /// <summary>Below this nesting depth, optional values are absent and collections empty.</summary>
     public int MaxDepth { get; init; } = 6;
 
+    /// <summary>The depth at which a value is given up on, whatever <see cref="MaxDepth"/> says (types that contain themselves).</summary>
+    private const int HardDepth = 64;
+
     public JsonNode? Generate(TypeRef type) => Generate(type, null, null, 0);
 
     /// <summary>A value inside the value of a native type (see <see cref="Natives.NativeArguments.RandomValue"/>).</summary>
@@ -40,6 +49,8 @@ public sealed class RandomValues
 
     private JsonNode? Generate(TypeRef type, FieldDef? field, StructScope? scope, int depth)
     {
+        // A type that contains itself with no way out (an alias of a list of two of itself) has no value of any depth.
+        if (depth > HardDepth) throw new NoRandomValueException($"{Codec.Describe(type)} is nested more than {HardDepth} levels deep: it contains itself");
         var deep = depth >= MaxDepth;
         switch (type)
         {
@@ -55,6 +66,8 @@ public sealed class RandomValues
             }
             case ArrayRef { Length.Kind: LengthKind.Until } until:
                 return UntilArray(until, scope, deep, depth);
+            case ArrayRef { Length.Kind: LengthKind.Total } total:
+                return TotalArray(total, scope, depth);
             case ArrayRef array:
             {
                 var count = Count(array.Length, scope, deep, field?.MaxItems, field?.MinItems);
@@ -87,6 +100,15 @@ public sealed class RandomValues
             }
             case SizedRef sized:
                 return Generate(sized.Inner, field, scope, depth + 1);
+            case BitRef:
+                return JsonValue.Create(_random.Next(2) == 1);
+            case BitIntRef bits:
+                return BitInteger(bits, field, scope);
+            case BitVarRef bitvar:
+                return BitVar(bitvar, field);
+            case BitRegionRef region:
+                // The region is no level of its own: the depth counts values.
+                return Generate(region.Inner, field, scope, depth);
             case FixedPointRef fixedPoint:
             {
                 var raw = Primitive(fixedPoint.Base.Kind, null);
@@ -145,6 +167,52 @@ public sealed class RandomValues
         return JsonValues.FromInteger(value);
     }
 
+    /// <summary>A value of a bit integer within the field's min and max: the edges, zero, small numbers and random bits.</summary>
+    private JsonNode BitInteger(BitIntRef bits, FieldDef? field, StructScope? scope)
+    {
+        var width = Codec.BitWidth(bits, scope, _context);
+        if (Codec.WidthProblem(bits, width) is { } problem) throw new ExprException(problem);
+        var (min, max) = Codec.BitRange(bits, (int)width);
+        if (field?.Min is { } fieldMin && fieldMin > min) min = Math.Ceiling(fieldMin);
+        if (field?.Max is { } fieldMax && fieldMax < max) max = Math.Floor(fieldMax);
+        if (min > max) return JsonValues.FromInteger(min);
+        decimal value = _random.Next(7) switch
+        {
+            0 => min,
+            1 => max,
+            2 => Math.Clamp(0, min, max),
+            3 => Math.Clamp(Codec.BitValue(RandomBits((int)width), (int)width, bits), min, max),
+            _ => Between(Math.Max(min, -1000), Math.Min(max, 1000)),
+        };
+        return JsonValues.FromInteger(value);
+    }
+
+    private ulong RandomBits(int width)
+    {
+        var buffer = new byte[8];
+        _random.NextBytes(buffer);
+        var raw = BitConverter.ToUInt64(buffer);
+        return width == 64 ? raw : raw & ((1UL << width) - 1);
+    }
+
+    /// <summary>A value of a bit varint: mostly small, now and then the smallest or the largest.</summary>
+    private JsonNode BitVar(BitVarRef bitvar, FieldDef? field)
+    {
+        var max = bitvar.Max >= 64 ? (decimal)ulong.MaxValue : (decimal)((1UL << bitvar.Max) - 1);
+        var min = 0m;
+        if (field?.Min is { } fieldMin && fieldMin > min) min = Math.Ceiling(fieldMin);
+        if (field?.Max is { } fieldMax && fieldMax < max) max = Math.Floor(fieldMax);
+        if (min > max) return JsonValues.FromInteger(min);
+        decimal value = _random.Next(16) switch
+        {
+            0 => min,
+            1 => max,
+            < 4 => Between(min, Math.Min(max, 4096)),
+            _ => Between(min, Math.Min(max, 20)),
+        };
+        return JsonValues.FromInteger(value);
+    }
+
     private decimal Between(decimal min, decimal max)
     {
         if (min > max) return min;
@@ -165,7 +233,7 @@ public sealed class RandomValues
         {
             case LengthKind.Fixed:
                 return length.Fixed;
-            case LengthKind.Expression when scope != null && !UsesComputed(length.Expression!, scope.Definition):
+            case LengthKind.Expression when scope != null && !UsesEncodeComputed(length.Expression!, scope.Definition):
                 try
                 {
                     return (int)_context.Evaluator.EvaluateLong(Expr.Parse(length.Expression!), scope);
@@ -325,16 +393,53 @@ public sealed class RandomValues
         }
     }
 
+    /// <summary>
+    /// Elements are drawn at random and kept when their weight doesn't go past the total, until it is reached exactly. When the
+    /// elements that fit are too rare (nothing fits in 2000 attempts), no value fits and the seed is skipped.
+    /// </summary>
+    private JsonArray TotalArray(ArrayRef array, StructScope? scope, int depth)
+    {
+        const int maxElements = 1 << 16;
+        var target = _context.Evaluator.EvaluateLong(Expr.Parse(array.Length.Expression!), scope ?? (IExprScope)new DictionaryScope([]));
+        var items = new JsonArray();
+        long reached = 0;
+        while (reached < target)
+        {
+            if (items.Count >= maxElements) throw new NoRandomValueException($"More than {maxElements} elements for the total {target}");
+            JsonNode? item = null;
+            long weight = 0;
+            for (var attempt = 0; attempt < 2000 && item == null; attempt++)
+            {
+                var candidate = Generate(array.Element, null, scope, depth + 1);
+                try
+                {
+                    weight = _context.Weight(array.Element, candidate, scope);
+                }
+                catch (ExprException)
+                {
+                    continue;
+                }
+
+                if (reached + weight <= target) item = candidate;
+            }
+
+            if (item == null) throw new NoRandomValueException($"No element of {Codec.Describe(array.Element)} fits the {target - reached} that is left of the total {target}");
+            items.Add(item);
+            reached += weight;
+        }
+
+        return items;
+    }
+
     private JsonObject Struct(StructDef structDef, StructScope? parent, int depth, IReadOnlyDictionary<string, object?>? arguments = null)
     {
         var obj = new JsonObject();
         var scope = new StructScope(_context, structDef, obj, parent, arguments);
-        var lengthFields = LengthFields(structDef);
+        var lengthFields = LengthFieldsCache.GetValue(structDef, LengthFields);
         var decisions = new Dictionary<string, bool>(StringComparer.Ordinal);
         foreach (var field in structDef.Fields)
         {
-            if (field.Const != null) continue;
-            if (field.Computed != null) continue;
+            if (!field.IsInput) continue;
             if (field.If != null)
             {
                 bool present;
@@ -353,25 +458,123 @@ public sealed class RandomValues
                 if (!present) continue;
             }
 
-            obj[field.Name] = lengthFields.Contains(field.Name) && Primitives.IsInteger((_project.Unalias(field.Type) as PrimitiveRef)?.Kind ?? PrimitiveKind.Bool)
-                ? JsonValue.Create(depth + 1 >= MaxDepth ? 0 : _random.Next(MaxItems + 1))
+            obj[field.Name] = lengthFields.TryGetValue(field.Name, out var users) && IsCounter(field.Type) && IsLength(users, scope)
+                ? JsonValue.Create(SmallCount(field, scope, depth))
                 : Generate(field.Type, field, scope, depth + 1);
         }
 
         return obj;
     }
 
+    /// <summary>
+    /// Whether the field is a length that is used: by a field that is there (its condition holds, or is not known yet), or by something
+    /// that always uses it. A count that no present field takes as a length (e.g. the repeat count of a run) can be large.
+    /// </summary>
+    private bool IsLength(List<FieldDef>? users, StructScope scope)
+    {
+        if (users == null) return true;
+        foreach (var user in users)
+        {
+            if (user.If == null) return true;
+            try
+            {
+                if (_context.Evaluator.EvaluateBool(Expr.Parse(user.If), scope)) return true;
+            }
+            catch (ExprException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>An integer, also of bits, that counts: its random values are kept small when others use them as lengths.</summary>
+    private bool IsCounter(TypeRef type) => _project.Unalias(type) switch
+    {
+        PrimitiveRef primitive => Primitives.IsInteger(primitive.Kind),
+        BitVarRef or BitIntRef => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// A small count. Bit integers have a range of their own and keep to the field's min and max (a count that must be 1 or more),
+    /// numbers as before.
+    /// </summary>
+    private int SmallCount(FieldDef field, StructScope scope, int depth)
+    {
+        var count = depth + 1 >= MaxDepth ? 0 : _random.Next(MaxItems + 1);
+        decimal low, high;
+        switch (_project.Unalias(field.Type))
+        {
+            case BitIntRef bits:
+            {
+                var width = Codec.BitWidth(bits, scope, _context);
+                if (Codec.WidthProblem(bits, width) is { } problem) throw new ExprException(problem);
+                (low, high) = Codec.BitRange(bits, (int)width);
+                break;
+            }
+            case BitVarRef bitvar:
+                (low, high) = (0, bitvar.Max >= 64 ? ulong.MaxValue : (1UL << bitvar.Max) - 1);
+                break;
+            default:
+                return count;
+        }
+
+        if (field.Min is { } min && min > low) low = Math.Ceiling(min);
+        if (field.Max is { } max && max < high) high = Math.Floor(max);
+        return (int)Math.Max(low, Math.Min(Math.Min(count, MaxItems + 0m), high));
+    }
+
     private static bool UsesComputed(string expression, StructDef structDef) =>
         Expr.Parse(expression).Names().Any(name => structDef.Fields.Any(f => f.Name == name && f.Computed != null));
 
-    /// <summary>Fields used in length expressions; their random values are kept small.</summary>
-    private static HashSet<string> LengthFields(StructDef structDef)
-    {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in structDef.Fields) Collect(field.Type);
-        return names;
+    /// <summary>
+    /// Whether the expression uses a computed field that only encoding calculates. A virtual field is calculated from the fields
+    /// before it whenever it is read, so a length that uses one is known while the value is made up.
+    /// </summary>
+    private static bool UsesEncodeComputed(string expression, StructDef structDef) =>
+        Expr.Parse(expression).Names().Any(name => structDef.Fields.Any(f => f.Name == name && f.Computed != null && !f.Virtual));
 
-        void Collect(TypeRef type)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<StructDef, Dictionary<string, List<FieldDef>?>> LengthFieldsCache = new();
+
+    /// <summary>
+    /// Fields used in length expressions; their random values are kept small. The value is the fields that take it as a length, so
+    /// that it can be large while none of them is there (e.g. the repeat count of a run, which is the length of a list of values
+    /// only in another kind of node), or null if it is always used (a bit width, or the length of a virtual field).
+    /// </summary>
+    private static Dictionary<string, List<FieldDef>?> LengthFields(StructDef structDef)
+    {
+        var uses = new Dictionary<string, List<FieldDef>?>(StringComparer.Ordinal);
+        foreach (var field in structDef.Fields) Collect(field.Type, field);
+        // A virtual field used as a length is calculated from other fields: those stay small as well.
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            foreach (var field in structDef.Fields.Where(f => f.Virtual && f.Computed != null && uses.ContainsKey(f.Name)))
+            {
+                if (!Expr.TryParse(field.Computed!, out var computed, out _)) continue;
+                foreach (var name in computed!.Names())
+                {
+                    changed |= !uses.TryGetValue(name, out var known) || known != null;
+                    uses[name] = null;
+                }
+            }
+        }
+
+        return uses;
+
+        void Use(IEnumerable<string> names, FieldDef? user)
+        {
+            foreach (var name in names)
+            {
+                if (user == null || user.If == null) uses[name] = null;
+                else if (!uses.TryGetValue(name, out var users)) uses[name] = [user];
+                else users?.Add(user);
+            }
+        }
+
+        void Collect(TypeRef type, FieldDef user)
         {
             var length = type switch
             {
@@ -383,9 +586,12 @@ public sealed class RandomValues
                 _ => null,
             };
             if (length?.Expression is { } expression && Expr.TryParse(expression, out var parsed, out _))
-                names.UnionWith(parsed!.Names());
-            if (type is OptionalRef optional) Collect(optional.Inner);
-            if (type is SizedRef inner) Collect(inner.Inner);
+                Use(parsed!.Names(), user);
+            if (type is OptionalRef optional) Collect(optional.Inner, user);
+            if (type is SizedRef inner) Collect(inner.Inner, user);
+            if (type is BitRegionRef region) Collect(region.Inner, user);
+            if (type is BitIntRef { LiteralWidth: null } bits && Expr.TryParse(bits.WidthExpr, out var width, out _)) Use(width!.Names(), null);
+            if (type is ArrayRef element) Collect(element.Element, user);
         }
     }
 }

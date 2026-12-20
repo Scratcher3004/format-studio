@@ -1,0 +1,6 @@
+struct: MainTableEntry
+doc: 16 bytes. The location is patched in place (bytes 8 to 15).
+fields:
+  - {name: chunkX, type: i32}
+  - {name: chunkZ, type: i32}
+  - {name: location, type: ChunkLocation}

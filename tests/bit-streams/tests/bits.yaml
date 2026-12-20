@@ -1,0 +1,36 @@
+# Single bit types in a region (padding 0xb4, always). Golden vectors B1..B11 checked with an independent Python model of Kotlin BitStream;
+# B6 is the one deliberate difference: Kotlin writes nothing for 0, FS one group.
+suite: bits
+cases:
+  - {name: B1-empty-region, type: "PadEmpty", value: [], hex: "B4"}
+  - {name: B2-bit, type: "PadBit", value: true, hex: "DA"}
+  - {name: B2b-bit-false, type: "PadBit", value: false, hex: "5A"}
+  - {name: B3-uint8, type: "PadByte", value: 255, hex: "FF B4"}
+  - {name: B4-bitvar3-5, type: "PadVar3", value: 5, hex: "5B"}
+  - {name: B5-bitvar3-8, type: "PadVar3", value: 8, hex: "81 B4"}
+  - {name: B6-bitvar3-0-is-one-group, type: "PadVar3", value: 0, hex: "0B"}
+  - {name: B7-bitvar3-64, type: "PadVar3", value: 64, hex: "88 1B"}
+  - {name: B8-bitvar3-4096, type: "PadVar3", value: 4096, hex: "88 88 1B"}
+  - {name: B9-bitvar1-5, type: "PadVar1", value: 5, hex: "E6"}
+  - {name: B10-bitvar7-200, type: "PadVar7", value: 200, hex: "C8 01 B4"}
+  - {name: B11-mixed, type: "PadMixed", value: {"a": 5, "b": true, "c": 677, "d": 5}, hex: "BA 95 6D"}
+  - {name: uint0-reads-nothing, type: "PadUint0", value: 0, hex: "B4"}
+  - {name: uint64, type: "PadUint64", value: 18446744073709551615, hex: "FF FF FF FF FF FF FF FF B4"}
+  - {name: int64-min, type: "PadInt64", value: -9223372036854775808, hex: "80 00 00 00 00 00 00 00 B4"}
+  - {name: int5-negative, type: "PadInt5", value: -3, hex: "ED"}
+  - {name: excess-minus-4, type: "PadExcess", value: -4, hex: "16"}
+  - {name: excess-plus-3, type: "PadExcess", value: 3, hex: "F6"}
+  - {name: uint3-out-of-range, type: "PadUint3", value: 8, expect: {"error": "8 doesn't fit uint 3 (0..7)", "fails": "encode"}}
+  - {name: uint3-negative, type: "PadUint3", value: -1, expect: {"error": "-1 doesn't fit uint 3", "fails": "encode"}}
+  - {name: excess-out-of-range, type: "PadExcess", value: 4, expect: {"error": "4 doesn't fit uint 3 excess 4 (-4..3)", "fails": "encode"}}
+  - {name: excess-too-low, type: "PadExcess", value: -5, expect: {"error": "-5 doesn't fit uint 3 excess 4 (-4..3)", "fails": "encode"}}
+  - {name: int5-out-of-range, type: "PadInt5", value: 16, expect: {"error": "16 doesn't fit int 5 (-16..15)", "fails": "encode"}}
+  - {name: bitvar-negative, type: "PadVar3", value: -1, expect: {"error": "doesn't fit a bitvar", "fails": "encode"}}
+  - {name: bitvar-over-max, type: "PadVar3Max8", value: 256, expect: {"error": "doesn't fit a bitvar of 8 bits", "fails": "encode"}}
+  - {name: bitvar-max-ok, type: "PadVar3Max8", value: 255, hex: "FF 3B"}
+  - {name: bitvar-too-many-groups, type: "PadVar3Max8", hex: "88 88 B4", expect: {"error": "VarInt is too long", "fails": "decode"}}
+  - {name: bitvar-value-over-max-bits, type: "PadVar3Max8", hex: "88 4B", expect: {"error": "VarInt is too long", "fails": "decode"}}
+  - {name: tag-is-not-a-case-decode, type: "PadSparse", hex: "82", expect: {"error": "has no case with tag 2", "fails": "decode"}}
+  - {name: sparse-low, type: "PadSparse", value: {"low": 9}, hex: "26"}
+  - {name: sparse-high, type: "PadSparse", value: {"high": true}, hex: "76"}
+  - {name: tag-is-not-a-case-encode, type: "PadSparse", value: {"nothing": 1}, expect: {"error": "has no case", "fails": "encode"}}

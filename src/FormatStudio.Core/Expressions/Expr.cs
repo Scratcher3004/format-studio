@@ -6,11 +6,21 @@ namespace FormatStudio.Expressions;
 /// <summary>
 /// The expression language of conditions, lengths, computed fields and external variant tags. C-like operators,
 /// <c>a.b</c> member access, <c>a[i]</c> indexing, <c>Enum::Member</c> (<c>Library.Enum::Member</c>), <c>_parent</c>/<c>_root</c> and the functions
-/// <c>len</c>, <c>bytelen</c> and <c>tagof</c>.
+/// <c>len</c>, <c>bytelen</c>, <c>tagof</c>, <c>bitlen</c>, <c>min</c>, <c>max</c>, <c>sizeof</c> and <c>crc32</c>.
 /// </summary>
 public abstract record Expr
 {
-    public static Expr Parse(string text) => new ExprParser(text).ParseAll();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Expr> Parsed = new(StringComparer.Ordinal);
+
+    /// <summary>Parses the text; the parsed expression of a text is kept, since weights and lengths are evaluated for every element of a list.</summary>
+    public static Expr Parse(string text)
+    {
+        if (Parsed.TryGetValue(text, out var known)) return known;
+        var expression = new ExprParser(text).ParseAll();
+        if (Parsed.Count >= 4096) Parsed.Clear();
+        Parsed[text] = expression;
+        return expression;
+    }
 
     public static bool TryParse(string text, out Expr? expression, out string? error)
     {
@@ -54,6 +64,18 @@ public abstract record Expr
             conditional.Then.RenameEnums(rename), conditional.Else.RenameEnums(rename)),
         CallExpr call => call with { Arguments = call.Arguments.Select(a => a.RenameEnums(rename)).ToList() },
         _ => this,
+    };
+
+    /// <summary>All function calls in this expression, including nested ones.</summary>
+    public IEnumerable<CallExpr> Calls() => this switch
+    {
+        MemberExpr member => member.Target.Calls(),
+        IndexExpr index => index.Target.Calls().Concat(index.Index.Calls()),
+        UnaryExpr unary => unary.Operand.Calls(),
+        BinaryExpr binary => binary.Left.Calls().Concat(binary.Right.Calls()),
+        ConditionalExpr conditional => conditional.Condition.Calls().Concat(conditional.Then.Calls()).Concat(conditional.Else.Calls()),
+        CallExpr call => call.Arguments.SelectMany(a => a.Calls()).Prepend(call),
+        _ => [],
     };
 
     /// <summary>All plain names this expression reads (not members, functions or enum constants).</summary>

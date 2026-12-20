@@ -95,8 +95,19 @@ internal sealed partial class CEmitter(FormatProject project, COptions options) 
 
     // ------------------------------------------------------------------ types
 
+    /// <summary>The C generator doesn't implement the 24 and 40 bit integers yet; definitions that use them are reported.</summary>
+    private static CodegenException OddWidth(PrimitiveKind kind) =>
+        new($"{Primitives.Name(kind)} is not supported by the c generator yet");
+
+    /// <summary>The runtime method name of a primitive (see <see cref="CodeEmitter.Method"/>); unsupported kinds are rejected.</summary>
+    private new string Method(PrimitiveRef primitive) =>
+        primitive.Kind is PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.U40 or PrimitiveKind.I40
+            ? throw OddWidth(primitive.Kind)
+            : base.Method(primitive);
+
     private static string PrimitiveType(PrimitiveKind kind) => kind switch
     {
+        PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.U40 or PrimitiveKind.I40 => throw OddWidth(kind),
         PrimitiveKind.Bool => "bool",
         PrimitiveKind.U8 => "uint8_t",
         PrimitiveKind.I8 => "int8_t",
@@ -425,6 +436,14 @@ internal sealed partial class CEmitter(FormatProject project, COptions options) 
     /// <summary>Strings are UTF-8 in memory, whatever their encoding on the wire.</summary>
     protected override string ByteLength(Value value) => Length(value);
 
+    private static CodegenException NotSupported(string function) => new($"{function}() is not supported by the c generator yet");
+
+    protected override string Min(IReadOnlyList<Value> values) => throw NotSupported("min");
+
+    protected override string Max(IReadOnlyList<Value> values) => throw NotSupported("max");
+
+    protected override string BitLength(string value) => throw NotSupported("bitlen");
+
     protected override string TagNumber(Value value) => value.MayBeNull ? $"(int64_t){value.Raw}->kind" : $"(int64_t){value.Raw}.kind";
 
     protected override string TagText(VariantDef variant, Value value) =>
@@ -602,6 +621,29 @@ internal sealed partial class CEmitter(FormatProject project, COptions options) 
         // A field that isn't stored may only be read for its value, or not at all.
         w.Line($"(void){name};");
     }
+
+    private static CodegenException AlignNotSupported() => new("align is not supported by the c generator yet");
+
+    protected override void ReadMark(string name, string reader, CodeWriter w) => throw AlignNotSupported();
+
+    protected override void WriteMark(string name, string writer, CodeWriter w) => throw AlignNotSupported();
+
+    protected override void ReadAlign(string reader, string mark, int to, string fillBytes, bool strict, int? max, CodeWriter w) => throw AlignNotSupported();
+
+    protected override void WriteAlign(string writer, string mark, int to, string fillBytes, int? max, CodeWriter w) => throw AlignNotSupported();
+
+    private static CodegenException MeasureNotSupported(string what) => new($"{what} is not supported by the c generator yet");
+
+    protected override void MeasureBegin(string buffer, string writer, CodeWriter w) => throw MeasureNotSupported("sizeof() and crc32()");
+
+    protected override void MeasureEnd(string buffer, string encoded, bool crc, CodeWriter w) => throw MeasureNotSupported("sizeof() and crc32()");
+
+    protected override string ByteCount(string encoded) => throw MeasureNotSupported("sizeof()");
+
+    protected override string Crc32(string encoded) => throw MeasureNotSupported("crc32()");
+
+    protected override void CheckComputedValue(StructDef structDef, FieldDef field, string actual, string expected, CodeWriter w) =>
+        throw MeasureNotSupported("verify");
 
     protected override void OpenIf(string condition, CodeWriter w) => w.OpenInline($"if ({condition})");
 

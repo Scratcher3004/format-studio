@@ -1,0 +1,4 @@
+struct: RleBiomeTest
+doc: "Test-only wrapper, the biome data of a section with 3 or 4 biomes."
+fields:
+  - {name: runs, type: {bits: "RleRuns(64, 2)", fill: 0xb4, always: true, check: strict}}

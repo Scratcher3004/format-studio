@@ -1,0 +1,4 @@
+struct: LightDataTest
+doc: Test-only wrapper around the light data region.
+fields:
+  - {name: light, type: LightData}

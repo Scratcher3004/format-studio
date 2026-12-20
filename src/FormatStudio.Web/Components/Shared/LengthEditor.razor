@@ -25,6 +25,12 @@
                       Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono" Style="min-width: 200px"
                       Error="string.IsNullOrWhiteSpace(Value.Expression)" />
         break;
+    case LengthKind.Total:
+        <MudTextField T="string" Value="Value.Expression" ValueChanged="e => Changed(new LengthSpec(LengthKind.Total, Expression: e?.Trim() ?? string.Empty))"
+                      Label="Total" Placeholder="cells" HelperText="Elements follow until their weights add up to this; a number or an expression"
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono" Style="min-width: 200px"
+                      Error="string.IsNullOrWhiteSpace(Value.Expression)" />
+        break;
 }
 
 @code {
@@ -35,6 +41,8 @@
     [Parameter] public bool AllowZero { get; set; }
     /// <summary>Ending on a condition over the last element only exists for arrays.</summary>
     [Parameter] public bool AllowUntil { get; set; }
+    /// <summary>Elements that add up to a total weight only exist for arrays.</summary>
+    [Parameter] public bool AllowTotal { get; set; }
 
     private static readonly PrimitiveRef Fallback = new(PrimitiveKind.VarUInt32);
 
@@ -42,6 +50,7 @@
     {
         LengthKind.Zero => AllowZero,
         LengthKind.Until => AllowUntil,
+        LengthKind.Total => AllowTotal,
         _ => true,
     });
 
@@ -53,6 +62,7 @@
         LengthKind.Expression => "Expression",
         LengthKind.Eof => "Until end",
         LengthKind.Until => "Until condition",
+        LengthKind.Total => "Until total weight",
         _ => "Zero terminated",
     };
 
@@ -64,6 +74,7 @@
         LengthKind.Expression => new LengthSpec(LengthKind.Expression, Expression: ""),
         LengthKind.Eof => LengthSpec.Eof,
         LengthKind.Until => new LengthSpec(LengthKind.Until, Expression: ""),
+        LengthKind.Total => new LengthSpec(LengthKind.Total, Expression: ""),
         _ => LengthSpec.Zero,
     });
 

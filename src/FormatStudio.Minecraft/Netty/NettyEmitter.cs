@@ -127,7 +127,7 @@ internal sealed class NettyEmitter(FormatProject project, JavaOptions options, N
         }
 
         w.Line($"public static final {CodecType(name)} CODEC = {Name(StreamCodecClass)}.composite(");
-        for (var i = 0; i < fields.Count; i++) w.Line($"        {codecs[i]}, {name}::{FieldMember(fields[i].Name)},");
+        for (var i = 0; i < fields.Count; i++) w.Line($"        {codecs[i]}, {name}::{FieldMember(fields[i].Name, structDef)},");
         w.Line($"        {name}::new);");
     }
 
@@ -139,7 +139,8 @@ internal sealed class NettyEmitter(FormatProject project, JavaOptions options, N
     {
         codecs = [];
         if (netty.Strategy == NettyStrategy.Manual) return "the strategy is manual";
-        if (structDef.Fields.FirstOrDefault(f => !f.IsInput) is { } stored) return $"{stored.Name} is {(stored.Const != null ? "a const" : "computed")}";
+        if (structDef.Fields.FirstOrDefault(f => !f.IsInput) is { } stored)
+            return $"{stored.Name} is {(!stored.HasValue ? "padding" : stored.Const != null ? "a const" : "computed")}";
         if (structDef.Fields.FirstOrDefault(f => f.If != null) is { } conditional) return $"{conditional.Name} is conditional";
         if (Options.ValidateRanges && structDef.Fields.FirstOrDefault(f => f.Min != null || f.Max != null) is { } ranged)
             return $"{ranged.Name} has a range to check";

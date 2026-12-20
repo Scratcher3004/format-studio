@@ -1,0 +1,3 @@
+alias: LightData
+doc: 4096 nibbles in node form. Nibble order is stream order (2 per byte, high nibble first).
+type: {bits: {array: LightNode, total: 4096}, fill: 0xb4, always: true, check: strict}

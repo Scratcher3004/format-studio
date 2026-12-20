@@ -57,6 +57,7 @@ A struct is a `StreamCodec.composite` when it has at most 12 fields, none of the
 | `bool`, `i8`, `i16`, `i32`, `i64`, `f32`, `f64` (big endian) | `ByteBufCodecs.BOOL`, `BYTE`, `SHORT`, `INT`, `LONG`, `FLOAT`, `DOUBLE` |
 | `varint32`, `varint64` | `VAR_INT`, `VAR_LONG` |
 | `u16` (big endian), `u8`, with `unsigned: widen` | `UNSIGNED_SHORT`; `BYTE` mapped to an `int` |
+| `u24`, `i24`, `u40`, `i40` | none: a struct with one gets a manual codec, which reads and writes them with the runtime |
 | `uuid` (big endian) | `UUIDUtil.STREAM_CODEC` |
 | UTF-8 `string` with a `varint32` length | `ByteBufCodecs.stringUtf8(max)` with a `max`, else `STRING_UTF8` (Minecraft's limit of 32767 characters) |
 | `bytes` with a `varint32` length | `BYTE_ARRAY` |
@@ -67,9 +68,9 @@ A struct is a `StreamCodec.composite` when it has at most 12 fields, none of the
 | a [bound](codegen.md#binding-definitions-to-existing-types) type or native type | its `codec`: `codegen: {netty: {type: ..., codec: ...}}` |
 | `nbt` (`java-network` only) | `ByteBufCodecs.TAG`; values are `net.minecraft.nbt.Tag`s |
 
-Anything else (little-endian or other unsigned numbers, maps, fixed point, `sized`, other string encodings or
+Anything else (little-endian or other unsigned numbers, maps, fixed point, `sized`, `align` fields, other string encodings or
 lengths) makes the struct's codec manual: `NettyFormat.codec(T::read, T::write)`, which reads and writes with the
-generated code on the `ByteBuf` itself. Enums, bit fields and variants always have such codecs. A bound type with only
+generated code on the `ByteBuf` itself. A [bit region](dsl.md#bit-regions) has no codec either, so a struct holding one is manual too (the region reads the `ByteBuf` byte by byte, through the Java runtime's `FormatBitReader`); the structs and variants made of bits have no `CODEC` at all. Enums, bit fields and variants always have such codecs. A bound type with only
 a `codec` is read and written inside manual codecs with `NettyFormat.decode`/`encode`, which hand it the `ByteBuf`;
 that doesn't work inside a `sized` value (a `FormatDataException` when reading). Errors in data read by the generated
 code are thrown as `UncheckedIOException`s.

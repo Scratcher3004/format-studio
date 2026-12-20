@@ -1,0 +1,21 @@
+# Fixture of the documentation tests: trimmed copies of definitions of the MCCS world format (and a GPU buffer record) that
+# cover the constructs of the layout tables. The files are read by tests only; do not make them tidy.
+name: docs-fixture
+description: Definitions for the layout analysis and the documents generated from them.
+defaults:
+  endian: big
+  length: varint32
+  string: utf8
+  check: warn
+dependencies:
+  - library: minecraft
+sources:
+  - types/**/*.yaml
+protocols:
+  - name: play_clientbound
+    groups: [play, clientbound]
+    doc: Packets the server sends while the game is running.
+codegen:
+  - name: docs
+    generator: markdown
+    output: generated/docs

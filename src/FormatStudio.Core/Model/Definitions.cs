@@ -72,6 +72,20 @@ public sealed class FieldDef
     /// <summary>The value is calculated from this expression when encoding (e.g. <c>len(items)</c>).</summary>
     public string? Computed { get; set; }
 
+    /// <summary>
+    /// With <see cref="Computed"/>: when decoding, the expression is evaluated again from the decoded values and compared with the
+    /// value read. <see cref="PaddingCheck.Warn"/> adds a warning (the simulator only, generated code does nothing),
+    /// <see cref="PaddingCheck.Strict"/> is an error (also in generated code). <see cref="PaddingCheck.Ignore"/> is not valid; null is no check.
+    /// </summary>
+    public PaddingCheck? Verify { get; set; }
+
+    /// <summary>
+    /// With <see cref="Computed"/>: the field is not on the wire and not in the JSON value; it only holds the calculated value
+    /// (always evaluated, also when decoding), so that expressions of later fields and weights can read it instead of repeating
+    /// the expression. Its <see cref="Type"/> is the type of that value. Code that walks the fields of the wire must skip it.
+    /// </summary>
+    public bool Virtual { get; set; }
+
     public JsonNode? Default { get; set; }
     public NumberBase DefaultBase { get; set; }
     public decimal? Min { get; set; }
@@ -86,8 +100,14 @@ public sealed class FieldDef
 
     public SourceLocation? Source { get; set; }
 
-    /// <summary>The field is part of the value the user supplies (not const and not computed).</summary>
-    public bool IsInput => Const == null && Computed == null;
+    /// <summary>
+    /// The field has a value: it is not an <see cref="AlignRef"/>, which only pads and has no JSON entry and no member in
+    /// generated code.
+    /// </summary>
+    public bool HasValue => Type is not AlignRef;
+
+    /// <summary>The field is part of the value the user supplies (not const, not computed and not padding).</summary>
+    public bool IsInput => HasValue && Const == null && Computed == null;
 }
 
 /// <summary>A parameter of a struct: a name and the type of the value passed.</summary>
@@ -108,6 +128,12 @@ public sealed class StructDef : TypeDef
     /// struct's expressions can use them like fields. Booleans, integers and enums.
     /// </summary>
     public List<ParamDef> Params { get; } = [];
+
+    /// <summary>
+    /// What an element of an array with a <see cref="LengthKind.Total"/> length counts for: an expression over the struct's own
+    /// fields (not its parameters), a non-negative integer. Null when the struct isn't such an element.
+    /// </summary>
+    public string? Weight { get; set; }
     public bool IsPacket { get; set; }
     public long? Id { get; set; }
     public NumberBase IdBase { get; set; } = NumberBase.Hex;
@@ -159,6 +185,12 @@ public sealed class VariantCase
     public string? TagMember { get; set; }
     /// <summary>The payload, or null for a case without data.</summary>
     public TypeRef? Type { get; set; }
+
+    /// <summary>
+    /// What an element of this case counts for in an array with a <see cref="LengthKind.Total"/> length: an expression over the
+    /// fields of the payload struct, or over <c>value</c> for another payload; a constant for a case without payload.
+    /// </summary>
+    public string? Weight { get; set; }
     public string? Title { get; set; }
     public string? Doc { get; set; }
 }
@@ -179,7 +211,10 @@ public enum VariantTagKind
 /// </summary>
 public sealed class VariantDef : TypeDef
 {
-    /// <summary>A primitive, a string type or a reference to an enum. Null when the tag is always external.</summary>
+    /// <summary>
+    /// A primitive, a string type, a reference to an enum, or an unsigned <see cref="BitIntRef"/> of a constant width (the variant is
+    /// then made of bits). Null when the tag is always external.
+    /// </summary>
     public TypeRef? Tag { get; set; }
     public List<VariantCase> Cases { get; } = [];
 
@@ -200,6 +235,7 @@ public sealed class BitFieldMember
     public bool Signed { get; set; }
     /// <summary>Optional interpretation: <c>bool</c> or an enum name.</summary>
     public string? Type { get; set; }
+    public string? Title { get; set; }
     public string? Doc { get; set; }
 }
 

@@ -1,0 +1,10 @@
+packet: SetBlock
+id: 0x27
+groups: [play, clientbound]
+doc: Changes one block.
+fields:
+  - {name: x, type: i32}
+  - {name: y, type: i16}
+  - {name: z, type: i32}
+  - {name: state, type: varint32, doc: "The block state id."}
+  - {name: name, type: {string: ascii, length: 16, pad: zero}, doc: "A short label."}

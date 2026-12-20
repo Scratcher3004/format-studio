@@ -4,7 +4,7 @@ A tool for describing, analysing and simulating binary data formats, and for gen
 
 Formats are written in a small YAML DSL, one file per type, grouped into projects. Format Studio validates them,
 encodes and decodes arbitrary values with an annotated byte view, fuzzes round trips, guesses which packet some bytes
-are, runs test cases (known encodings, captures, whole packets, expected errors, fuzzing), imports external schemas and generates C# (spans or streams), Java and C. It handles little- and big-endian
+are, runs test cases (known encodings, captures, whole packets, expected errors, fuzzing), imports external schemas, generates C# (spans or streams), Java and C, and writes markdown documentation with the layout table of every structure. It handles little- and big-endian
 formats, LEB128 and zigzag varints, length prefixes of any width, conditional and computed fields, tagged unions with
 inline or external tags, bit fields, fixed-point numbers and NBT. Very custom bit-level formats are out of scope.
 
@@ -61,6 +61,7 @@ dotnet run --project src/FormatStudio.Web -- --workspace samples --urls http://l
 - [Code generation](docs/codegen.md): targets, generators, checking generated code against the simulator
 - [C# generators](docs/csharp.md), [Java generator](docs/java.md) and [C generator](docs/c.md): generated code and runtimes
 - [Memory layouts](docs/memory.md): Java `MemorySegment` accessors and GLSL std430 structs for GPU buffers and mapped files
+- [Documentation](docs/docs.md): layout tables made from the definitions, composed with your own text into markdown documents
 - [Netty generator](docs/netty.md): Java records with Minecraft `StreamCodec`s, from the `minecraft` library
 - [Writing a code generator](docs/generators.md): the generator SDK (`CodeEmitter`) for other languages
 

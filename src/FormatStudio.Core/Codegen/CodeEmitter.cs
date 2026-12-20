@@ -28,7 +28,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// The version of this API. It is raised when a hook is added or a protected member changes incompatibly; a generator
     /// built against another version may not load.
     /// </summary>
-    public const int ApiVersion = 3;
+    public const int ApiVersion = 4;
 
     private int _temp;
     private readonly Dictionary<string, (INativeType Type, NativeCodegen Codegen)> _natives = new(StringComparer.Ordinal);
@@ -47,6 +47,8 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             Current = definition;
             try
             {
+                if (!SupportsBitStreams && BitStreamUse(definition) is { } use)
+                    throw new CodegenException($"{use} is a bit-stream construct, which is not supported by the {Generator} generator yet");
                 CheckBindings(definition);
                 var code = definition switch
                 {
@@ -90,6 +92,44 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         Finish();
         return Output;
     }
+
+    /// <summary>
+    /// Whether the generator implements the bit-stream hooks (<see cref="ReadBit"/> to <see cref="WriteBitRegion"/> and <see cref="ItemWeight"/>):
+    /// bit regions and bit types, arrays with a total, weights and virtual fields. Without, the definitions that use them are reported as errors
+    /// (per definition, so the others are generated) and the generator's other targets are not affected.
+    /// </summary>
+    protected virtual bool SupportsBitStreams => false;
+
+    /// <summary>What a definition uses of the bit-stream model, which a generator may not support (named for the message), or null.</summary>
+    private string? BitStreamUse(TypeDef definition)
+    {
+        switch (definition)
+        {
+            case StructDef structDef:
+                if (structDef.Weight != null) return "weight";
+                return structDef.Fields.Select(f => f.Virtual ? $"the virtual field {f.Name}" : BitStreamUse(f.Type, 0)).FirstOrDefault(use => use != null);
+            case VariantDef variant:
+                if (variant.Cases.Any(c => c.Weight != null)) return "weight";
+                return (variant.Tag is { } tag ? [tag] : Enumerable.Empty<TypeRef>()).Concat(variant.Cases.Where(c => c.Type != null).Select(c => c.Type!))
+                    .Select(type => BitStreamUse(type, 0)).FirstOrDefault(use => use != null);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Aliases are followed: a type that is only used through an alias is as unsupported as one that is written out.</summary>
+    private string? BitStreamUse(TypeRef type, int depth) => type switch
+    {
+        BitRef or BitIntRef or BitVarRef or BitRegionRef => $"The type {type}",
+        ArrayRef { Length.Kind: LengthKind.Total } => "An array with a total",
+        ArrayRef array => BitStreamUse(array.Element, depth),
+        MapRef map => BitStreamUse(map.Key, depth) ?? BitStreamUse(map.Value, depth),
+        OptionalRef optional => BitStreamUse(optional.Inner, depth),
+        SizedRef sized => BitStreamUse(sized.Inner, depth),
+        NativeRef native => native.Types.OfType<TypeRef>().Select(inner => BitStreamUse(inner, depth)).FirstOrDefault(use => use != null),
+        NamedRef named when depth < 32 && Definition(named.Name) is AliasDef alias && !IsExcluded(named.Name) => BitStreamUse(alias.Target, depth + 1),
+        _ => null,
+    };
 
     /// <summary>The generator's name, e.g. <c>csharp</c>, which native types are asked for their code (<see cref="INativeType.Codegen"/>).</summary>
     protected abstract string Generator { get; }
@@ -388,6 +428,8 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         NamedRef { As: { } wire } => Primitives.MinWireSize(wire.Kind),
         NamedRef named when Definition(named.Name) is EnumDef enumDef => Primitives.MinWireSize(enumDef.Type.Kind),
         NativeRef native when project.Natives.Find(native.Name) is { } nativeType => nativeType.MinSize(Native(native).Args),
+        // A region takes a byte at least (its padding), the bits inside it as little as none.
+        BitRegionRef => 1,
         _ => 0,
     };
 
@@ -522,9 +564,28 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     {
         var known = new Dictionary<string, FieldDef>(StringComparer.Ordinal);
         var resolve = WithParameters(structDef, ReadScope(known, access));
+        var marks = AlignMarks(structDef);
+        if (marks.Start is { } start) ReadMark(start, new Context { Resolve = resolve }.Reader, w);
         foreach (var field in structDef.Fields)
         {
             var context = new Context { Field = field, Resolve = resolve };
+            if (field.Type is AlignRef align)
+            {
+                if (field.If != null) OpenIf(Condition(field.If, context), w);
+                ReadAlign(context.Reader, marks.Of(align), align.To, FillBytes(align.Fill), StrictAlign(align), align.Max, w);
+                if (field.If != null) CloseIf(w);
+                continue;
+            }
+
+            if (field.Virtual)
+            {
+                // Not on the wire: calculated from the fields read so far, so that later fields and the weight can use it.
+                DeclareComputed(field, access(field), Expression(field.Computed!, context, out var kind), kind, w);
+                known[field.Name] = field;
+                continue;
+            }
+
+            if (marks.Declares(field.Name)) ReadMark(marks.Of(field.Name), context.Reader, w);
             if (!field.IsInput) DeclareLocal(field, access(field), w);
             if (field.If != null) OpenIf(Condition(field.If, context), w);
             var target = access(field);
@@ -534,7 +595,50 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             if (field.If != null) CloseIf(w);
             known[field.Name] = field;
         }
+
+        foreach (var field in structDef.Fields.Where(f => f.Verify == PaddingCheck.Strict))
+            VerifyField(structDef, field, resolve, access, w);
     }
+
+    /// <summary>
+    /// The locals that hold positions for the align fields of a struct: one for the start of the struct (declared before the
+    /// first field) and one per field that an align field counts <c>from</c> (declared before that field).
+    /// </summary>
+    private sealed class Marks(string? start, IReadOnlyDictionary<string, string> fields)
+    {
+        public static readonly Marks None = new(null, new Dictionary<string, string>());
+
+        /// <summary>The local of the struct's start, or null when no align field counts from there.</summary>
+        public string? Start => start;
+
+        public bool Declares(string field) => fields.ContainsKey(field);
+
+        public string Of(string field) => fields[field];
+
+        /// <summary>The local an align field counts from.</summary>
+        public string Of(AlignRef align) => align.From is { } from ? fields[from] : start!;
+    }
+
+    private Marks AlignMarks(StructDef structDef)
+    {
+        var aligns = structDef.Fields.Select(f => f.Type).OfType<AlignRef>().ToList();
+        if (aligns.Count == 0) return Marks.None;
+        foreach (var align in aligns)
+        {
+            if (align.From != null && structDef.Fields.FirstOrDefault(f => f.Name == align.From) is not { HasValue: true, If: null })
+                throw new CodegenException($"align counts from '{align.From}', which isn't an unconditional field before it");
+        }
+
+        var fields = aligns.Where(a => a.From != null).Select(a => a.From!).Distinct().ToDictionary(f => f, f => Temp("mark"), StringComparer.Ordinal);
+        return new Marks(aligns.Any(a => a.From == null) ? Temp("start") : null, fields);
+    }
+
+    /// <summary>Whether the padding of an align field is checked strictly (its own <c>check</c>, else the project default).</summary>
+    protected bool StrictAlign(AlignRef align) => (align.Check ?? project.Defaults.Check) == PaddingCheck.Strict;
+
+    /// <summary>The fill pattern of an align field (zero when none is given) as hex byte literals: <c>0x00</c>, <c>0xde, 0xad</c>.</summary>
+    protected static string FillBytes(string? fill) =>
+        string.Join(", ", Enumerable.Range(0, (fill ?? "00").Length / 2).Select(i => "0x" + (fill ?? "00").Substring(i * 2, 2)));
 
     /// <summary>
     /// The fields of a struct written in wire order. Computed fields are calculated first (<see cref="DeclareComputed"/>),
@@ -549,20 +653,44 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
         var context = new Context { Resolve = resolve };
         foreach (var field in structDef.Fields.Where(f => f.Computed != null))
         {
-            var code = Expression(field.Computed!, context, out var kind);
+            var computedContext = new Context { Resolve = resolve, Field = field };
+            EmitMeasures(structDef, field, computedContext, access, computedDone, false, w);
+            var code = Expression(field.Computed!, computedContext, out var kind);
+            _measures = null;
             DeclareComputed(field, access(field), code, kind, w);
             computedDone.Add(field.Name);
         }
 
+        var marks = AlignMarks(structDef);
+        if (marks.Start is { } start) WriteMark(start, context.Writer, w);
         foreach (var field in structDef.Fields)
         {
+            // A virtual field only has its value (calculated above), nothing is written for it.
+            if (field.Virtual) continue;
             var fieldContext = new Context { Resolve = resolve, Field = field };
-            if (field.If != null) OpenIf(Condition(field.If, fieldContext), w);
-            var value = field.Const != null ? Constant(field) : access(field);
-            if (field.If != null && field.Const == null) value = RequirePresent(structDef, field, value, w);
-            Write(field.Type, value, w, fieldContext);
-            if (field.If != null) CloseIf(w);
+            if (field.Type is AlignRef align)
+            {
+                if (field.If != null) OpenIf(Condition(field.If, fieldContext), w);
+                WriteAlign(fieldContext.Writer, marks.Of(align), align.To, FillBytes(align.Fill), align.Max, w);
+                if (field.If != null) CloseIf(w);
+                continue;
+            }
+
+            if (marks.Declares(field.Name)) WriteMark(marks.Of(field.Name), fieldContext.Writer, w);
+            WriteField(structDef, field, fieldContext, access, false, w);
         }
+    }
+
+    /// <summary>Writes one field of a struct: its condition, then its constant or value.</summary>
+    /// <param name="reading">Whether the field is written while reading (to measure it): a computed field is then a nullable local of the reader, not the local of its own type it is when writing.</param>
+    private void WriteField(StructDef structDef, FieldDef field, Context fieldContext, Func<FieldDef, string> access, bool reading, CodeWriter w)
+    {
+        if (field.If != null) OpenIf(Condition(field.If, fieldContext), w);
+        var value = field.Const != null ? Constant(field) : access(field);
+        // When writing, a computed field is a local of its own type, not a nullable member: it has no value to require.
+        if (field.If != null && field.Const == null && (field.Computed == null || reading)) value = RequirePresent(structDef, field, value, w);
+        Write(field.Type, value, w, fieldContext);
+        if (field.If != null) CloseIf(w);
     }
 
     /// <summary>Declares the local of a field that is read but not stored (a computed field, a constant that isn't an input).</summary>
@@ -598,6 +726,125 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// <summary>The value of a field's <c>const</c> as an expression of the field's type.</summary>
     protected abstract string Constant(FieldDef field);
 
+    // The align hooks: generators that don't override them report the structs with align fields as unsupported.
+
+    private static CodegenException NoAlign() => new("align is not supported by this generator");
+
+    /// <summary>
+    /// Declares the local <paramref name="name"/> with the current position of the reader (a byte count): the start of a
+    /// struct or of a field that an align field counts from. See <see cref="ReadAlign"/>.
+    /// </summary>
+    protected virtual void ReadMark(string name, string reader, CodeWriter w) => throw NoAlign();
+
+    /// <summary>Declares the local <paramref name="name"/> with the number of bytes the writer has written so far; see <see cref="WriteAlign"/>.</summary>
+    protected virtual void WriteMark(string name, string writer, CodeWriter w) => throw NoAlign();
+
+    /// <summary>
+    /// Reads the padding of an align field: the bytes up to the next multiple of <paramref name="to"/> after the position
+    /// <paramref name="mark"/> (a local of <see cref="ReadMark"/>), which repeat the fill pattern. With <paramref name="strict"/>
+    /// other bytes are an error. When more than <paramref name="max"/> bytes (if not null) lie between the mark and the
+    /// padding, that is an error too.
+    /// </summary>
+    /// <param name="fillBytes">The fill pattern as hex byte literals, <c>0x00</c> or <c>0xde, 0xad</c>.</param>
+    protected virtual void ReadAlign(string reader, string mark, int to, string fillBytes, bool strict, int? max, CodeWriter w) => throw NoAlign();
+
+    /// <summary>Writes the padding of an align field, the counterpart of <see cref="ReadAlign"/> (the fill is always the pattern).</summary>
+    protected virtual void WriteAlign(string writer, string mark, int to, string fillBytes, int? max, CodeWriter w) => throw NoAlign();
+
+    // sizeof, crc32 and verify: generators that don't override the hooks report the structs that use them as unsupported.
+
+    private static CodegenException NoMeasure(string what) => new($"{what} is not supported by this generator");
+
+    /// <summary>
+    /// Starts a block that writes fields into a buffer of their own, to find their size or checksum: declares the local
+    /// <paramref name="buffer"/> and the writer <paramref name="writer"/> over it, which the fields are written to.
+    /// </summary>
+    protected virtual void MeasureBegin(string buffer, string writer, CodeWriter w) => throw NoMeasure("sizeof() and crc32()");
+
+    /// <summary>
+    /// Ends the block of <see cref="MeasureBegin"/>: declares <paramref name="encoded"/>, the written bytes (for <see cref="ByteCount"/>
+    /// and, when <paramref name="crc"/>, <see cref="Crc32"/>).
+    /// </summary>
+    protected virtual void MeasureEnd(string buffer, string encoded, bool crc, CodeWriter w) => throw NoMeasure("sizeof() and crc32()");
+
+    /// <summary>The number of bytes of <paramref name="encoded"/> (see <see cref="MeasureEnd"/>) as a 64-bit integer.</summary>
+    protected virtual string ByteCount(string encoded) => throw NoMeasure("sizeof()");
+
+    /// <summary>The CRC-32 of <paramref name="encoded"/> (see <see cref="MeasureEnd"/>) as a 64-bit integer, 0 to 4294967295.</summary>
+    protected virtual string Crc32(string encoded) => throw NoMeasure("crc32()");
+
+    /// <summary>
+    /// Fails when <paramref name="actual"/>, the value read for a field with <c>verify: strict</c>, isn't <paramref name="expected"/>, the
+    /// local with the value its expression gives (a value of the field's type).
+    /// </summary>
+    protected virtual void CheckComputedValue(StructDef structDef, FieldDef field, string actual, string expected, CodeWriter w) =>
+        throw NoMeasure("verify");
+
+    /// <summary>The measured bytes of the <c>sizeof</c> and <c>crc32</c> calls of the computed expression being translated, by their argument list.</summary>
+    private Dictionary<string, Measured>? _measures;
+
+    /// <param name="Encoded">The local with the bytes (see <see cref="MeasureEnd"/>).</param>
+    /// <param name="Self">The bytes of the field being calculated, which <c>sizeof</c> counts without having them.</param>
+    private sealed record Measured(string Encoded, long Self);
+
+    private static string ArgumentKey(CallExpr call) => string.Join(",", call.Arguments);
+
+    /// <summary>
+    /// Writes out what the <c>sizeof</c> and <c>crc32</c> calls of the expression of a computed field need (one block for each list
+    /// of fields), so that <see cref="Translate"/> can refer to it. The fields are written as the struct writes them, with the
+    /// field being calculated left out (its fixed size is added instead).
+    /// </summary>
+    /// <param name="done">The computed fields that have a value already.</param>
+    /// <param name="reading">Whether the measuring is part of reading the struct (see <see cref="WriteField"/>).</param>
+    private void EmitMeasures(StructDef structDef, FieldDef computed, Context context, Func<FieldDef, string> access, IReadOnlySet<string> done, bool reading, CodeWriter w)
+    {
+        var calls = Expr.Parse(computed.Computed!).Calls().Where(c => ExprFunctions.TakesFields(c.Function)).ToList();
+        _measures = [];
+        foreach (var group in calls.GroupBy(ArgumentKey))
+        {
+            var crc = group.Any(c => c.Function == "crc32");
+            var buffer = Temp("buffer");
+            var writer = Temp("writer");
+            var encoded = Temp("encoded");
+            long self = 0;
+            MeasureBegin(buffer, writer, w);
+            foreach (var argument in group.First().Arguments)
+            {
+                var field = argument is NameExpr name ? structDef.Fields.FirstOrDefault(f => f.Name == name.Name) : null;
+                if (field == null) throw new CodegenException($"{group.First().Function}() takes the names of fields of {structDef.Name}, not {argument}");
+                if (!field.HasValue) throw new CodegenException($"{group.First().Function}() names '{field.Name}', which is an align field and has no value");
+                if (field == computed)
+                {
+                    if (crc) throw new CodegenException($"crc32() can't include '{field.Name}', the field it is calculated for");
+                    self += project.FixedWireSize(field.Type)
+                        ?? throw new CodegenException($"sizeof() includes '{field.Name}', the field it is calculated for, which has no fixed size");
+                    continue;
+                }
+
+                if (field.Computed != null && !done.Contains(field.Name))
+                    throw new CodegenException($"Computed field '{field.Name}' is used before it is calculated");
+                WriteField(structDef, field, new Context { Resolve = context.Resolve, Field = field }.WithWriter(writer), access, reading, w);
+            }
+
+            MeasureEnd(buffer, encoded, crc, w);
+            _measures[group.Key] = new Measured(encoded, self);
+        }
+    }
+
+    /// <summary>Checks the value read for a field with <c>verify: strict</c> against its expression, calculated from the values read.</summary>
+    private void VerifyField(StructDef structDef, FieldDef field, Func<string, Value?> resolve, Func<FieldDef, string> access, CodeWriter w)
+    {
+        var context = new Context { Resolve = resolve, Field = field };
+        if (field.If != null) OpenIf(Condition(field.If, context), w);
+        EmitMeasures(structDef, field, context, access, structDef.Fields.Select(f => f.Name).ToHashSet(StringComparer.Ordinal), true, w);
+        var code = Expression(field.Computed!, context, out var kind);
+        _measures = null;
+        var expected = Temp("expected");
+        DeclareComputed(field, expected, code, kind, w);
+        CheckComputedValue(structDef, field, access(field), expected, w);
+        if (field.If != null) CloseIf(w);
+    }
+
     // ------------------------------------------------------------------ reading values
 
     /// <summary>
@@ -625,6 +872,14 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                 return ReadSized(sized, w, context);
             case FixedPointRef fixedPoint:
                 return ReadFixedPoint(fixedPoint, w, context);
+            case BitRef:
+                return ReadBit(w, context);
+            case BitIntRef bits:
+                return ReadBits(bits, BitWidth(bits, context), w, context);
+            case BitVarRef bitvar:
+                return ReadBitVar(bitvar, w, context);
+            case BitRegionRef region:
+                return ReadBitRegion(region, w, context);
             case NativeRef native:
             {
                 var (codegen, args) = Native(native);
@@ -650,9 +905,15 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                     var definition => ReadDefinition(definition, w, context),
                 };
             default:
-                throw new CodegenException($"Unsupported type {type}");
+                throw new CodegenException(UnsupportedType(type));
         }
     }
+
+    private static string UnsupportedType(TypeRef type) => type switch
+    {
+        AlignRef => "align has no value, it is only the type of a struct field",
+        _ => $"Unsupported type {type}",
+    };
 
     protected abstract string ReadPrimitive(PrimitiveRef primitive, CodeWriter w, Context context);
     protected abstract string ReadString(StringRef str, CodeWriter w, Context context);
@@ -697,6 +958,8 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             case LengthKind.Expression:
                 raw = Expression(length.Expression!, context, out _);
                 break;
+            case LengthKind.Total:
+                throw new CodegenException("An array with a total has no count: it is read and written element by element (see TotalOf and ElementWeight)");
             default:
                 throw new CodegenException($"Length {length} is not supported here");
         }
@@ -784,6 +1047,18 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             case FixedPointRef fixedPoint:
                 WriteFixedPoint(fixedPoint, value, w, context);
                 break;
+            case BitRef:
+                WriteBit(value, w, context);
+                break;
+            case BitIntRef bits:
+                WriteBits(bits, BitWidth(bits, context), value, w, context);
+                break;
+            case BitVarRef bitvar:
+                WriteBitVar(bitvar, value, w, context);
+                break;
+            case BitRegionRef region:
+                WriteBitRegion(region, value, w, context);
+                break;
             case NativeRef native:
             {
                 var (codegen, args) = Native(native);
@@ -833,7 +1108,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
 
                 break;
             default:
-                throw new CodegenException($"Unsupported type {type}");
+                throw new CodegenException(UnsupportedType(type));
         }
     }
 
@@ -934,6 +1209,8 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             case LengthKind.Fixed:
                 CheckFixedCount(count, length.Fixed, what, w, context);
                 break;
+            case LengthKind.Total:
+                throw new CodegenException("An array with a total has no count: it is read and written element by element (see TotalOf and ElementWeight)");
         }
     }
 
@@ -942,6 +1219,154 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
 
     /// <summary>Fails when <paramref name="count"/> isn't the fixed length.</summary>
     protected abstract void CheckFixedCount(string count, int length, string what, CodeWriter w, Context context);
+
+    // ------------------------------------------------------------------ bit streams
+
+    // The bit hooks: generators that don't override them (and say so with SupportsBitStreams) report the definitions that use bit
+    // regions, bit types, arrays with a total, weights and virtual fields as unsupported.
+
+    private static CodegenException NoBits() => new("bit streams are not supported by this generator");
+
+    /// <summary>
+    /// A bit region's content is read through <see cref="Context.Reader"/> as a reader of bits that <see cref="ReadBitRegion"/> makes;
+    /// the bit types, and the definitions made of them (<see cref="Validation.Domains"/>), read from that. This reads one bit (a bool).
+    /// </summary>
+    protected virtual string ReadBit(CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Writes one bit; <paramref name="value"/> is a bool.</summary>
+    protected virtual void WriteBit(string value, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>
+    /// Reads an integer of <paramref name="width"/> bits, most significant bit first: unsigned, two's complement or biased
+    /// (<see cref="BitIntRef.Excess"/> is subtracted from the raw bits).
+    /// </summary>
+    /// <param name="width">The width as a literal, or an expression of a 64-bit integer; it may be outside 0 to 64 (1 to 64 signed), which the generated code reports.</param>
+    protected virtual string ReadBits(BitIntRef bits, string width, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Writes an integer of <paramref name="width"/> bits (see <see cref="ReadBits"/>); a value that doesn't fit is an error.</summary>
+    protected virtual void WriteBits(BitIntRef bits, string width, string value, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Reads a variable length integer of groups of a continue bit and <see cref="BitVarRef.Group"/> data bits, least significant group first.</summary>
+    protected virtual string ReadBitVar(BitVarRef bitvar, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Writes a variable length integer; 0 is one group, a value above the type's <see cref="BitVarRef.Max"/> bits is an error.</summary>
+    protected virtual void WriteBitVar(BitVarRef bitvar, string value, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>
+    /// Reads a bit region: makes a reader of bits around the byte reader (<see cref="Context.WithReader"/>), reads <c>Read(region.Inner, ...)</c> from it,
+    /// then its padding (checked when strict, see <see cref="StrictBitPadding"/>), so that the byte reader ends exactly after the padding.
+    /// </summary>
+    protected virtual string ReadBitRegion(BitRegionRef region, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Writes a bit region: the counterpart of <see cref="ReadBitRegion"/>, with the writer of bits finished (padded and flushed) at the end.</summary>
+    protected virtual void WriteBitRegion(BitRegionRef region, string value, CodeWriter w, Context context) => throw NoBits();
+
+    /// <summary>Whether the padding of a bit region is checked strictly (its own <c>check</c>, else the project default).</summary>
+    protected bool StrictBitPadding(BitRegionRef region) => (region.Check ?? project.Defaults.Check) == PaddingCheck.Strict;
+
+    /// <summary>The width of a bit integer: its literal, or its expression as a 64-bit integer.</summary>
+    private string BitWidth(BitIntRef bits, Context context)
+    {
+        if (bits.LiteralWidth is not { } literal) return Expression(bits.WidthExpr, context, out _);
+        if (literal < (bits.Signed ? 1 : 0) || literal > 64)
+            throw new CodegenException($"Width {literal} for {(bits.Signed ? "int" : "uint")} is not in {(bits.Signed ? 1 : 0)}..64");
+        return literal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>The total of an array with a <see cref="LengthKind.Total"/>, as an expression of a 64-bit integer.</summary>
+    protected string TotalOf(LengthSpec length, Context context) => Expression(length.Expression!, context, out _);
+
+    /// <summary>
+    /// The weight of an element of an array with a total, as an expression of a 64-bit integer: 1 for a bit, else <see cref="ItemWeight"/> of
+    /// <paramref name="item"/> (the value of the element).
+    /// </summary>
+    protected string ElementWeight(TypeRef element, string item)
+    {
+        switch (Unalias(element))
+        {
+            case BitRef or BitIntRef or BitVarRef:
+                return NumberLiteral(1);
+            case NamedRef named when IsBound(Definition(named.Name)):
+                throw new CodegenException($"{named.Name} is bound to an existing type, which has no weight");
+            case NamedRef named when Definition(named.Name) is StructDef { Weight: not null }:
+                return ItemWeight(item);
+            case NamedRef named when Definition(named.Name) is VariantDef variant && variant.Cases.Any(c => c.Weight != null):
+                return ItemWeight(item);
+            case NamedRef named when Definition(named.Name) is StructDef or VariantDef:
+                throw new CodegenException($"Element type {named.Name} has no weight; add 'weight:' to it (or to the cases of a variant)");
+            default:
+                throw new CodegenException($"An element of type {Describe(element)} has no weight; the elements of an array with a total are structs, variants or bits");
+        }
+    }
+
+    /// <summary>The weight of a value of a struct or variant with weights: a call of its <c>weight()</c> method, as a 64-bit integer.</summary>
+    protected virtual string ItemWeight(string item) => throw NoBits();
+
+    /// <summary>
+    /// The weight of a struct (<see cref="StructDef.Weight"/>) as an expression of a 64-bit integer over the struct's own fields, for its weight method.
+    /// Absent conditional fields count as 0 like in other expressions; computed and virtual fields are replaced by their expressions.
+    /// </summary>
+    /// <param name="access">The member of a stored field in the weight method.</param>
+    protected string StructWeight(StructDef structDef, Func<FieldDef, string> access) =>
+        WeightExpression(structDef.Weight!, WeightScope(structDef, access, []), structDef.Name);
+
+    /// <summary>
+    /// The weight of a case of a variant (<see cref="VariantCase.Weight"/>) as an expression of a 64-bit integer, for the variant's weight method.
+    /// </summary>
+    /// <param name="payload">The member holding the case's value.</param>
+    /// <param name="access">The member of a stored field of a payload struct, given the payload's struct and the field.</param>
+    protected string CaseWeight(VariantDef variant, VariantCase variantCase, string payload, Func<StructDef, FieldDef, string> access)
+    {
+        Func<string, Value?> resolve = _ => null;
+        if (variantCase.Type != null)
+        {
+            if (Unalias(variantCase.Type) is NamedRef named && Definition(named.Name) is StructDef payloadStruct && !IsBound(payloadStruct))
+            {
+                resolve = WeightScope(payloadStruct, field => access(payloadStruct, field), []);
+            }
+            else
+            {
+                var value = FieldValue(payload, variantCase.Type, false);
+                resolve = name => name == "value" ? value : null;
+            }
+        }
+
+        return WeightExpression(variantCase.Weight!, resolve, $"{variant.Name}.{variantCase.Name}");
+    }
+
+    private string WeightExpression(string text, Func<string, Value?> resolve, string what)
+    {
+        var value = Translate(Expr.Parse(text), new Context { Resolve = resolve });
+        if (value.Kind != ValueKind.Number) throw new CodegenException($"The weight of {what} must be an integer: {text}");
+        return Numeric(value);
+    }
+
+    private Func<string, Value?> WeightScope(StructDef structDef, Func<FieldDef, string> access, HashSet<string> busy)
+    {
+        var fields = structDef.Fields.Where(f => f.HasValue).ToDictionary(f => f.Name, StringComparer.Ordinal);
+        return name =>
+        {
+            // The parameters of a struct are not kept in it, so a weight can't use them.
+            if (!fields.TryGetValue(name, out var field)) return null;
+            if (field.Const != null) return FieldValue($"({Constant(field)})", field.Type, false);
+            if (field.Computed != null)
+            {
+                if (!busy.Add(name)) throw new CodegenException($"'{name}' depends on itself");
+                try
+                {
+                    var value = Translate(Expr.Parse(field.Computed), new Context { Resolve = WeightScope(structDef, access, busy) });
+                    var code = value.Kind == ValueKind.Bool ? value.Code : Numeric(value);
+                    return new Value(code, code, value.Kind, null);
+                }
+                finally
+                {
+                    busy.Remove(name);
+                }
+            }
+
+            return FieldValue(access(field), field.Type, field.If != null);
+        };
+    }
 
     // ------------------------------------------------------------------ cycles
 
@@ -1018,6 +1443,8 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
                 return ByValue(optional.Inner);
             case SizedRef sized:
                 return ByValue(sized.Inner);
+            case BitRegionRef region:
+                return ByValue(region.Inner);
             case NativeRef native:
                 try
                 {
@@ -1097,6 +1524,23 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// <summary><c>bytelen(x)</c>: the UTF-8 length of a string as a 64-bit integer.</summary>
     protected abstract string ByteLength(Value value);
 
+    /// <summary><c>min(a, b, ...)</c>, by default a ternary folded from the left; an integer when all arguments are integers.</summary>
+    protected virtual string Min(IReadOnlyList<Value> values) => Extreme(values, "<");
+
+    /// <summary><c>max(a, b, ...)</c>, by default a ternary folded from the left; an integer when all arguments are integers.</summary>
+    protected virtual string Max(IReadOnlyList<Value> values) => Extreme(values, ">");
+
+    private static string Extreme(IReadOnlyList<Value> values, string comparison)
+    {
+        if (values.Any(v => v.Kind is ValueKind.Text or ValueKind.Null or ValueKind.Other))
+            throw new CodegenException("min() and max() need numbers");
+        return values.Select(Numeric).Aggregate((a, b) => $"({a} {comparison} {b} ? {a} : {b})");
+    }
+
+    /// <summary><c>bitlen(x)</c>: the number of bits of a non-negative 64-bit integer, as a 64-bit integer. Generators that don't override this reject it.</summary>
+    /// <param name="value">The argument as a 64-bit integer.</param>
+    protected virtual string BitLength(string value) => throw new CodegenException("bitlen() is not supported by this generator");
+
     /// <summary><c>tagof(x)</c> of a variant with integer or enum tags.</summary>
     protected abstract string TagNumber(Value value);
 
@@ -1133,10 +1577,10 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
 
         var kind = resolved switch
         {
-            PrimitiveRef { Kind: PrimitiveKind.Bool } => ValueKind.Bool,
+            PrimitiveRef { Kind: PrimitiveKind.Bool } or BitRef => ValueKind.Bool,
             PrimitiveRef { Kind: PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64 } or FixedPointRef => ValueKind.Float,
             PrimitiveRef { Kind: PrimitiveKind.Uuid } => ValueKind.Other,
-            PrimitiveRef => ValueKind.Number,
+            PrimitiveRef or BitIntRef or BitVarRef => ValueKind.Number,
             NamedRef named when Definition(named.Name) is EnumDef => ValueKind.Number,
             StringRef => ValueKind.Text,
             _ => ValueKind.Other,
@@ -1256,22 +1700,47 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
             }
             case CallExpr call:
             {
-                if (call.Arguments.Count != 1) throw new CodegenException($"{call.Function}() takes one argument");
-                var argument = Translate(call.Arguments[0], context);
-                if (BoundName(argument) is { } boundArgument)
-                    throw new CodegenException($"{call.Function}() can't be used on {boundArgument}, which is bound to an existing type");
-                if (call.Function == "tagof" && argument.Type != null && Unalias(argument.Type) is NamedRef tagged
+                if (ExprFunctions.Check(call.Function, call.Arguments.Count) is { } problem) throw new CodegenException($"{problem} in {call}");
+                if (ExprFunctions.TakesFields(call.Function))
+                {
+                    var measured = _measures?.GetValueOrDefault(ArgumentKey(call))
+                        ?? throw new CodegenException($"{call.Function}() can only be used in the expression of a computed field");
+                    var measure = call.Function == "crc32"
+                        ? Crc32(measured.Encoded)
+                        : measured.Self == 0 ? ByteCount(measured.Encoded) : $"({ByteCount(measured.Encoded)} + {NumberLiteral(measured.Self)})";
+                    return new Value(measure, measure, ValueKind.Number, null);
+                }
+
+                var arguments = call.Arguments.Select(a => Translate(a, context)).ToList();
+                foreach (var argument in arguments)
+                {
+                    if (BoundName(argument) is { } boundArgument)
+                        throw new CodegenException($"{call.Function}() can't be used on {boundArgument}, which is bound to an existing type");
+                }
+
+                if (call.Function is "min" or "max")
+                {
+                    var kind = arguments.Any(a => a.Kind == ValueKind.Float) ? ValueKind.Float : ValueKind.Number;
+                    var minMax = call.Function == "min" ? Min(arguments) : Max(arguments);
+                    return new Value(minMax, minMax, kind, null);
+                }
+
+                var single = arguments[0];
+                if (call.Function == "tagof" && single.Type != null && Unalias(single.Type) is NamedRef tagged
                     && Definition(tagged.Name) is VariantDef taggedVariant && project.TagKind(taggedVariant) == VariantTagKind.String)
                 {
-                    var tagText = TagText(taggedVariant, argument);
+                    var tagText = TagText(taggedVariant, single);
                     return new Value(tagText, tagText, ValueKind.Text, null);
                 }
 
+                if (call.Function == "bitlen" && single.Kind is ValueKind.Float or ValueKind.Text or ValueKind.Null)
+                    throw new CodegenException($"bitlen() needs an integer, got {call.Arguments[0]}");
                 var code = call.Function switch
                 {
-                    "len" => Length(argument),
-                    "bytelen" => ByteLength(argument),
-                    "tagof" => TagNumber(argument),
+                    "len" => Length(single),
+                    "bytelen" => ByteLength(single),
+                    "tagof" => TagNumber(single),
+                    "bitlen" => BitLength(Numeric(single)),
                     _ => throw new CodegenException($"Unknown function {call.Function}()"),
                 };
                 return new Value(code, code, ValueKind.Number, null);
@@ -1342,7 +1811,7 @@ public abstract class CodeEmitter(FormatProject project, IReadOnlySet<string> ex
     /// </summary>
     protected Func<string, Value?> WriteScope(StructDef structDef, IReadOnlySet<string> computedDone, Func<FieldDef, string> access)
     {
-        var fields = structDef.Fields.ToDictionary(f => f.Name, StringComparer.Ordinal);
+        var fields = structDef.Fields.Where(f => f.HasValue).ToDictionary(f => f.Name, StringComparer.Ordinal);
         return name =>
         {
             if (!fields.TryGetValue(name, out var field)) return null;

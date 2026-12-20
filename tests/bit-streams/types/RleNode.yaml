@@ -1,0 +1,9 @@
+struct: RleNode
+params: {width: u8}
+doc: One node of a paletted RLE stream. marker 00 arbitrary, 01 repeat, 10 single, 11 double. Weights are count, count, 1, 2.
+weight: "marker < 2 ? count : (marker == 2 ? 1 : 2)"
+fields:
+  - {name: marker, type: {uint: 2}}
+  - {name: count, type: {bitvar: 3}, if: "marker < 2", min: 1}
+  - {name: indices, type: {array: {uint: width}, length: count}, if: "marker == 0"}
+  - {name: index, type: {uint: width}, if: "marker != 0"}

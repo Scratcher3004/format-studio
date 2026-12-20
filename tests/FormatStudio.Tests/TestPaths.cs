@@ -7,6 +7,12 @@ internal static class TestPaths
 
     public static string JavaSample => Path.Combine(Root, "samples", "java-protocol");
 
+    /// <summary>The fixture project of the bit-stream formats (golden vectors, negative cases and fuzz wrappers).</summary>
+    public static string BitStreams => Path.Combine(Root, "tests", "bit-streams");
+
+    /// <summary>The fixture project of the documentation tests: trimmed MCCS definitions, with the templates and the generated documents.</summary>
+    public static string Docs => Path.Combine(Root, "tests", "docs");
+
     private static string FindRoot()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)

@@ -1,0 +1,10 @@
+struct: JournalRecord
+doc: 36 bytes. The body of a single entry, and one element of a batch. Locations and sizes are in 512 byte blocks.
+fields:
+  - {name: x, type: i32, doc: "Chunk X."}
+  - {name: z, type: i32, doc: "Chunk Z."}
+  - {name: oldLocation, type: i64, doc: "Old block address; 0 is none."}
+  - {name: oldSize, type: i32}
+  - {name: newLocation, type: i64, doc: "New block address; 0 is none."}
+  - {name: newSize, type: i32}
+  - {name: crc, type: i32, doc: "CRC32 of the new data. 0 skips the check."}

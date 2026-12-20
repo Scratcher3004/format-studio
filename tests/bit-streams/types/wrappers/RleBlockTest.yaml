@@ -1,0 +1,4 @@
+struct: RleBlockTest
+doc: "Test-only wrapper (RleRuns has parameters, so it cannot be fuzzed directly): the block data of a section with a palette of 5 to 8 entries."
+fields:
+  - {name: runs, type: {bits: "RleRuns(4096, 3)", fill: 0xb4, always: true, check: strict}}

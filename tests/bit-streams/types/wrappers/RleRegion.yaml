@@ -1,0 +1,5 @@
+struct: RleRegion
+params: {cells: u32, width: u8}
+doc: The RLE stream of a section as a region of its own, with the arguments of the test case.
+fields:
+  - {name: runs, type: {bits: "RleRuns(cells, width)", fill: 0xb4, always: true, check: strict}}

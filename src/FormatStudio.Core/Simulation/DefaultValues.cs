@@ -52,6 +52,14 @@ public sealed class DefaultValues
                 return null;
             case SizedRef sized:
                 return Generate(sized.Inner, field, scope, depth + 1);
+            case BitRef:
+                return JsonValue.Create(false);
+            case BitIntRef bits:
+                return BitInteger(bits, field, scope);
+            case BitVarRef:
+                return JsonValues.FromInteger(field?.Min is { } bitvarMin && bitvarMin > 0 ? Math.Ceiling(bitvarMin) : 0);
+            case BitRegionRef region:
+                return Generate(region.Inner, field, scope, depth);
             case FixedPointRef:
                 return Float();
             case NativeRef native:
@@ -64,6 +72,25 @@ public sealed class DefaultValues
             default:
                 return null;
         }
+    }
+
+    /// <summary>The smallest value a bit integer holds (within the field's min and max); 0 when its width isn't known yet.</summary>
+    private JsonNode BitInteger(BitIntRef bits, FieldDef? field, StructScope? scope)
+    {
+        decimal min = 0, max = 0;
+        try
+        {
+            var width = Codec.BitWidth(bits, scope, _context);
+            if (Codec.WidthProblem(bits, width) == null) (min, max) = Codec.BitRange(bits, (int)width);
+        }
+        catch (ExprException)
+        {
+            // The width depends on something that isn't there: the template shows a zero.
+        }
+
+        if (field?.Min is { } fieldMin && fieldMin > min) min = Math.Ceiling(fieldMin);
+        if (field?.Max is { } fieldMax && fieldMax < max) max = Math.Floor(fieldMax);
+        return JsonValues.FromInteger(min);
     }
 
     /// <summary>A zero that keeps its decimal point, so the template shows the value is a float.</summary>
@@ -143,7 +170,7 @@ public sealed class DefaultValues
         var scope = new StructScope(_context, structDef, obj, parent, arguments);
         foreach (var field in structDef.Fields)
         {
-            if (field.Const != null || field.Computed != null) continue;
+            if (!field.IsInput) continue;
             if (field.If != null)
             {
                 try

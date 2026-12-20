@@ -91,11 +91,17 @@ public sealed class DslReader
         throw Fail(node, $"Expected an integer for {what}, got '{text}'");
     }
 
+    /// <summary>An integer which has to fit an int; a bigger one is an error, not a wrapped value.</summary>
+    private int IntInRange(YamlNode node, string what)
+    {
+        var number = Integer(node, what);
+        if (number is < int.MinValue or > int.MaxValue) throw Fail(node, $"{what} {number} doesn't fit an int");
+        return (int)number;
+    }
+
     /// <summary>The base a plain integer scalar is written in, decimal for anything else.</summary>
     private static NumberBase BaseOf(YamlNode? node) =>
-        node is YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any, Value: { } text } && YamlValues.TryParseInteger(text, out _, out var numberBase)
-            ? numberBase
-            : NumberBase.Decimal;
+        node is YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any, Value: { } text } ? YamlValues.BaseOf(text) : NumberBase.Decimal;
 
     private decimal Number(YamlNode node, string what)
     {
@@ -166,8 +172,8 @@ public sealed class DslReader
 
     private StructDef ReadStruct(YamlMappingNode map, string name, bool packet)
     {
-        CheckKeys(map, packet ? ["packet", "id", "groups", "fields"] : ["struct", "params", "fields"], packet ? "a packet" : "a struct");
-        var definition = new StructDef { Name = name, IsPacket = packet };
+        CheckKeys(map, packet ? ["packet", "id", "groups", "fields"] : ["struct", "params", "weight", "fields"], packet ? "a packet" : "a struct");
+        var definition = new StructDef { Name = name, IsPacket = packet, Weight = packet ? null : OptionalString(map, "weight") };
         if (packet)
         {
             if (Get(map, "id") is { } id)
@@ -213,7 +219,7 @@ public sealed class DslReader
     private static readonly string[] FieldKeys =
     [
         "name", "type", "if", "const", "computed", "default", "min", "max", "minLength", "maxLength", "minItems", "maxItems",
-        "pattern", "length", "as", "tag", "encoding", "pad", "check",
+        "pattern", "length", "as", "tag", "encoding", "pad", "check", "verify", "virtual",
     ];
 
     private FieldDef ReadField(YamlNode node)
@@ -262,6 +268,18 @@ public sealed class DslReader
         };
         if (constNode != null && field.Const == null) throw Fail(constNode, "'const' must not be null");
         if (field.Const != null && field.Computed != null) throw Fail(node, "A field can't be both 'const' and 'computed'");
+        if (Get(map, "verify") is { } verifyNode)
+        {
+            if (field.Computed == null) throw Fail(verifyNode, "'verify' needs a 'computed' field: it compares the value read with the calculated one");
+            field.Verify = ParseVerify(verifyNode);
+        }
+
+        if (Get(map, "virtual") is { } virtualNode && Bool(virtualNode, "virtual"))
+        {
+            if (field.Computed == null) throw Fail(virtualNode, "'virtual' needs a 'computed' field: a virtual field is not on the wire, it only holds the calculated value");
+            field.Virtual = true;
+        }
+
         return field;
     }
 
@@ -346,6 +364,24 @@ public sealed class DslReader
         }
     }
 
+    /// <summary>The fill of a bit region: one byte, as the digits of <see cref="TypeExpressions.ParseFill"/> are two.</summary>
+    private byte ParseBitFill(YamlNode node)
+    {
+        var hex = ParseFill(node);
+        return hex.Length == 2 ? Convert.ToByte(hex, 16) : throw Fail(node, "The fill of a bit region is one byte (zero, 255 or 0xb4), not a pattern");
+    }
+
+    /// <summary>
+    /// A number or an expression, as text: an integer literal in decimal, so that <c>0x10</c> and <c>16</c> are the same width,
+    /// any other text as written.
+    /// </summary>
+    private string IntegerOrExpression(YamlNode node, string what)
+    {
+        var text = Scalar(node, what).Trim();
+        if (text.Length == 0) throw Fail(node, $"'{what}' needs a number or an expression");
+        return YamlValues.TryParseInteger(text, out var number, out _) ? number.ToString(CultureInfo.InvariantCulture) : text;
+    }
+
     private PaddingCheck ParseCheck(YamlNode node)
     {
         try
@@ -356,6 +392,12 @@ public sealed class DslReader
         {
             throw Fail(node, e.Message);
         }
+    }
+
+    private PaddingCheck ParseVerify(YamlNode node)
+    {
+        var check = ParseCheck(node);
+        return check == PaddingCheck.Ignore ? throw Fail(node, "'verify' is warn or strict (leave it out for no check)") : check;
     }
 
     private PrimitiveRef ParsePrimitive(YamlNode node)
@@ -377,7 +419,7 @@ public sealed class DslReader
     }
 
     private static readonly string[] TypeMapKeys =
-        ["array", "string", "bytes", "map", "optional", "sized", "fixed", "native", "type"];
+        ["array", "string", "bytes", "map", "optional", "sized", "fixed", "native", "align", "bits", "uint", "int", "bitvar", "type"];
 
     /// <summary>
     /// One argument, or a list of them; <c>default</c> alone means none. A type argument may be a type mapping; it is
@@ -411,16 +453,23 @@ public sealed class DslReader
         if (keys.Count != 1) throw Fail(node, "A type mapping needs exactly one of: " + string.Join(", ", TypeMapKeys));
         var kind = keys[0];
         var value = Get(map, kind)!;
+        if (kind != "array" && Get(map, "total") is { } misplacedTotal) throw Fail(misplacedTotal, "'total' only applies to arrays");
         var length = Get(map, "length") is { } lengthNode ? ParseLength(lengthNode) : LengthSpec.Default;
 
         switch (kind)
         {
             case "array":
-                CheckKeys(map, ["array", "length", "until"], "an array type");
+                CheckKeys(map, ["array", "length", "until", "total"], "an array type");
                 if (Get(map, "until") is { } until)
                 {
-                    if (Get(map, "length") != null) throw Fail(node, "An array has either 'length' or 'until'");
+                    if (Get(map, "length") != null || Get(map, "total") != null) throw Fail(node, "An array has either 'length', 'until' or 'total'");
                     return new ArrayRef(ParseType(value), new LengthSpec(LengthKind.Until, Expression: Scalar(until, "until")));
+                }
+
+                if (Get(map, "total") is { } total)
+                {
+                    if (Get(map, "length") != null) throw Fail(node, "An array has either 'length', 'until' or 'total'");
+                    return new ArrayRef(ParseType(value), new LengthSpec(LengthKind.Total, Expression: IntegerOrExpression(total, "total")));
                 }
 
                 return new ArrayRef(ParseType(value), length);
@@ -446,6 +495,27 @@ public sealed class DslReader
                 CheckKeys(map, ["sized", "length", "fill", "check"], "a sized type");
                 return new SizedRef(ParseType(value), length, Get(map, "fill") is { } fill ? ParseFill(fill) : null,
                     Get(map, "check") is { } sizedCheck ? ParseCheck(sizedCheck) : null);
+            case "align":
+                CheckKeys(map, ["align", "from", "fill", "check", "max"], "an align type");
+                return new AlignRef(IntInRange(value, "align"), OptionalString(map, "from"),
+                    Get(map, "fill") is { } alignFill ? ParseFill(alignFill) : null,
+                    Get(map, "check") is { } alignCheck ? ParseCheck(alignCheck) : null,
+                    Get(map, "max") is { } alignMax ? IntInRange(alignMax, "max") : null);
+            case "bits":
+                if (Get(map, "order") != null) throw Fail(Get(map, "order")!, "'order' is not supported yet: bit regions read the most significant bit first");
+                CheckKeys(map, ["bits", "fill", "always", "check"], "a bit region type");
+                return new BitRegionRef(ParseType(value), Get(map, "fill") is { } bitsFill ? ParseBitFill(bitsFill) : (byte)0,
+                    Get(map, "always") is { } always && Bool(always, "always"), Get(map, "check") is { } bitsCheck ? ParseCheck(bitsCheck) : null);
+            case "uint":
+                CheckKeys(map, ["uint", "excess"], "an unsigned bit integer type");
+                return new BitIntRef(IntegerOrExpression(value, "uint"), false, Get(map, "excess") is { } excess ? Integer(excess, "excess") : 0);
+            case "int":
+                if (Get(map, "excess") is { } signedExcess) throw Fail(signedExcess, "'excess' needs 'uint': a signed integer and a bias can't be used together");
+                CheckKeys(map, ["int"], "a signed bit integer type");
+                return new BitIntRef(IntegerOrExpression(value, "int"), true);
+            case "bitvar":
+                CheckKeys(map, ["bitvar", "max"], "a bit varint type");
+                return new BitVarRef(IntInRange(value, "bitvar"), Get(map, "max") is { } bitvarMax ? IntInRange(bitvarMax, "max") : BitVarRef.DefaultMax);
             case "fixed":
                 CheckKeys(map, ["fixed", "fraction"], "a fixed-point type");
                 var fraction = Get(map, "fraction") ?? throw Fail(node, "A fixed-point type needs 'fraction' (number of fraction bits)");
@@ -517,8 +587,18 @@ public sealed class DslReader
     {
         CheckKeys(map, ["variant", "tag", "cases"], "a variant");
         var definition = new VariantDef { Name = name, Tag = Get(map, "tag") is { } tag ? ParseType(tag) : null };
-        if (definition.Tag is not (null or PrimitiveRef or NamedRef or StringRef))
-            throw Fail(Get(map, "tag")!, "A variant tag must be a primitive, a string or an enum");
+        if (definition.Tag is BitIntRef { Signed: false, Excess: 0, LiteralWidth: not null })
+        {
+            // A bit tag: the variant is made of bits, whose tag is a fixed number of bits.
+        }
+        else if (definition.Tag is BitIntRef)
+        {
+            throw Fail(Get(map, "tag")!, "A bit tag must be {uint: n} with a constant width, without 'excess'");
+        }
+        else if (definition.Tag is not (null or PrimitiveRef or NamedRef or StringRef))
+        {
+            throw Fail(Get(map, "tag")!, "A variant tag must be a primitive, a string, an enum or {uint: n}");
+        }
 
         if (Get(map, "cases") is { } cases)
         {
@@ -527,11 +607,12 @@ public sealed class DslReader
             foreach (var caseNode in sequence.Children)
             {
                 var caseMap = Map(caseNode, "a variant case");
-                CheckKeys(caseMap, ["name", "tag", "type"], "a variant case");
+                CheckKeys(caseMap, ["name", "tag", "type", "weight"], "a variant case");
                 var variantCase = new VariantCase
                 {
                     Name = Identifier(Get(caseMap, "name") ?? throw Fail(caseNode, "A case needs a 'name'"), "case name"),
                     Type = Get(caseMap, "type") is { } caseType ? ParseType(caseType) : null,
+                    Weight = OptionalString(caseMap, "weight"),
                     Title = OptionalString(caseMap, "title"),
                     Doc = OptionalString(caseMap, "doc"),
                 };
@@ -598,6 +679,7 @@ public sealed class DslReader
                     Bits = (int)Integer(Get(fieldMap, "bits") ?? throw Fail(fieldNode, "A member needs 'bits'"), "bits"),
                     Signed = Get(fieldMap, "signed") is { } signed && Bool(signed, "signed"),
                     Type = OptionalString(fieldMap, "type"),
+                    Title = OptionalString(fieldMap, "title"),
                     Doc = OptionalString(fieldMap, "doc"),
                 };
             }

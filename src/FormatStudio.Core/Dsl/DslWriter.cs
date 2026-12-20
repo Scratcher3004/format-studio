@@ -32,6 +32,7 @@ public static class DslWriter
                     map.Add("params", parameters);
                 }
 
+                map.AddIf("weight", ExpressionValue(structDef.Weight));
                 map.Add("fields", structDef.Fields.Select(f => (object?)Field(f)).ToList());
                 break;
             case EnumDef enumDef:
@@ -68,6 +69,7 @@ public static class DslWriter
                 {
                     var caseMap = new YMap { { "name", c.Name }, { "tag", (object?)c.TagMember ?? Integer(c.TagValue, c.TagBase) } };
                     if (c.Type != null) caseMap.Add("type", Type(c.Type));
+                    caseMap.AddIf("weight", ExpressionValue(c.Weight));
                     caseMap.AddIf("title", c.Title);
                     caseMap.AddIf("doc", c.Doc);
                     return (object?)caseMap;
@@ -87,10 +89,11 @@ public static class DslWriter
                 map.AddIf("lsbFirst", bitfield.LsbFirst);
                 map.Add("fields", bitfield.Members.Select(m =>
                 {
-                    if (!m.Signed && m.Type == null && m.Doc == null) return (object?)new YMap { { m.Name, m.Bits } };
+                    if (!m.Signed && m.Type == null && m.Title == null && m.Doc == null) return (object?)new YMap { { m.Name, m.Bits } };
                     var memberMap = new YMap { { "name", m.Name }, { "bits", m.Bits } };
                     memberMap.AddIf("signed", m.Signed);
                     memberMap.AddIf("type", m.Type);
+                    memberMap.AddIf("title", m.Title);
                     memberMap.AddIf("doc", m.Doc);
                     return memberMap;
                 }).ToList());
@@ -154,8 +157,8 @@ public static class DslWriter
 
     private static object Field(FieldDef field)
     {
-        var simple = field.Title == null && field.Doc == null && field.If == null && field.Const == null && field.Computed == null
-            && field.Default == null && field.Min == null && field.Max == null && field.MinLength == null && field.MaxLength == null
+        var simple = field.Title == null && field.Doc == null && field.If == null && field.Const == null && field.Computed == null && field.Verify == null
+            && !field.Virtual && field.Default == null && field.Min == null && field.Max == null && field.MinLength == null && field.MaxLength == null
             && field.MinItems == null && field.MaxItems == null && field.Pattern == null;
         if (simple && TypeExpressions.TryFormat(field.Type) is { } shortType) return new YMap { { field.Name, shortType } };
 
@@ -165,6 +168,8 @@ public static class DslWriter
         map.AddIf("if", field.If);
         if (field.Const != null) map.Add("const", Value(field.Const, field.ConstBase));
         map.AddIf("computed", field.Computed);
+        if (field.Verify is { } verify) map.Add("verify", TypeExpressions.CheckName(verify));
+        map.AddIf("virtual", field.Virtual);
         if (field.Default != null) map.Add("default", Value(field.Default, field.DefaultBase));
         map.AddIf("min", Number(field.Min, field.MinBase));
         map.AddIf("max", Number(field.Max, field.MaxBase));
@@ -183,10 +188,12 @@ public static class DslWriter
         numberBase != NumberBase.Decimal && value is { } v && v == decimal.Truncate(v) && v is >= long.MinValue and <= long.MaxValue ? new YamlInteger((long)v, numberBase) : value;
 
     /// <summary>An integer value in its base, any other value as it is.</summary>
-    private static object Value(JsonNode value, NumberBase numberBase) =>
-        numberBase != NumberBase.Decimal && value is JsonValue json && json.GetValueKind() == JsonValueKind.Number && json.TryGetValue<long>(out var integer)
-            ? new YamlInteger(integer, numberBase)
-            : value;
+    private static object Value(JsonNode value, NumberBase numberBase)
+    {
+        if (numberBase == NumberBase.Decimal || value is not JsonValue json || json.GetValueKind() != JsonValueKind.Number) return value;
+        if (json.TryGetValue<long>(out var integer)) return new YamlInteger(integer, numberBase);
+        return json.TryGetValue<ulong>(out var large) ? new YamlUnsigned(large, numberBase) : value;
+    }
 
     /// <summary>The short string form when possible, otherwise the mapping form.</summary>
     public static object Type(TypeRef type)
@@ -216,6 +223,10 @@ public static class DslWriter
                 map.Add("array", Type(array.Element));
                 map.Add("until", array.Length.Expression!);
                 break;
+            case ArrayRef { Length.Kind: LengthKind.Total } array:
+                map.Add("array", Type(array.Element));
+                map.Add("total", ExpressionValue(array.Length.Expression));
+                break;
             case ArrayRef array:
                 map.Add("array", Type(array.Element));
                 AddLength(map, array.Length);
@@ -233,6 +244,27 @@ public static class DslWriter
                 if (sized.Fill != null) map.Add("fill", TypeExpressions.FormatFill(sized.Fill));
                 if (sized.Check is { } sizedCheck) map.Add("check", TypeExpressions.CheckName(sizedCheck));
                 break;
+            case AlignRef align:
+                map.Add("align", align.To);
+                if (align.From != null) map.Add("from", align.From);
+                if (align.Fill != null) map.Add("fill", TypeExpressions.FormatFill(align.Fill));
+                if (align.Check is { } alignCheck) map.Add("check", TypeExpressions.CheckName(alignCheck));
+                if (align.Max is { } alignMax) map.Add("max", alignMax);
+                break;
+            case BitRegionRef region:
+                map.Add("bits", Type(region.Inner));
+                if (region.Fill != 0) map.Add("fill", TypeExpressions.FormatFill(region.Fill.ToString("x2", System.Globalization.CultureInfo.InvariantCulture)));
+                if (region.Always) map.Add("always", true);
+                if (region.Check is { } regionCheck) map.Add("check", TypeExpressions.CheckName(regionCheck));
+                break;
+            case BitIntRef bits:
+                map.Add(bits.Signed ? "int" : "uint", ExpressionValue(bits.WidthExpr));
+                if (bits.Excess != 0) map.Add("excess", bits.Excess);
+                break;
+            case BitVarRef bitvar:
+                map.Add("bitvar", bitvar.Group);
+                if (bitvar.Max != BitVarRef.DefaultMax) map.Add("max", bitvar.Max);
+                break;
             case FixedPointRef fixedPoint:
                 map.Add("fixed", fixedPoint.Base.ToString());
                 map.Add("fraction", fixedPoint.FractionBits);
@@ -246,6 +278,13 @@ public static class DslWriter
         // The emitter falls back to block style when a value is not a scalar.
         return map;
     }
+
+    /// <summary>An expression as a YAML value: an integer literal as a number, other text as it is, null for none.</summary>
+    private static object? ExpressionValue(string? expression) =>
+        expression != null && long.TryParse(expression, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var number)
+        && number.ToString(System.Globalization.CultureInfo.InvariantCulture) == expression
+            ? (object)number
+            : expression;
 
     /// <summary>A native type argument: a type argument in the mapping form (<c>{array: Chunk, length: u8}</c>) as a mapping, others as text.</summary>
     private static object? Argument(string arg)
@@ -271,6 +310,7 @@ public static class DslWriter
         string text when text.Length == 0 || text.IndexOfAny([',', '[', ']', '{', '}', ':', '#', '"', '\'']) >= 0
             || YamlValues.NeedsQuotes(text) || text != text.Trim() => System.Text.Json.JsonSerializer.Serialize(text),
         string text => text,
+        bool flag => flag ? "true" : "false",
         IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
         _ => value?.ToString() ?? "null",
     };

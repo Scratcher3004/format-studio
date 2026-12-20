@@ -43,6 +43,57 @@ Definitions written by hand are skipped with `skipCodegen` in the definition (se
   stream of unknown length (not seekable, or `length: -1`) checks counts against `MaxCount` (16M) instead, and `eof`
   lengths read until the stream ends.
 - NBT is kept as raw bytes (`byte[]`).
+- `u24` and `i24` are `uint` and `int`, `u40` and `i40` are `ulong` and `long` (the runtime's `ReadU24LE`, `WriteI40BE`, ...).
+
+## Bit regions
+
+A [bit region](dsl.md#bit-regions) is read and written with `FormatBitReader` and `FormatBitWriter` (`csharp`, `ref struct`s) or
+`FormatStreamBitReader` and `FormatStreamBitWriter` (`csharp-stream`, classes), which the field's code creates around the byte
+reader or writer. The reader takes whole bytes only when it needs them (so it also works over a stream of unknown length), and when the region
+ends it reads (and with `check: strict` checks) the padding, so that the byte reader ends exactly after the region. The writer sends complete
+bytes on as it goes and writes the padding last.
+
+A `ref struct` can't hold a `ref` to another one, so the span bit reader and writer work on a *copy* of the `FormatReader` / `FormatWriter`
+and the original is not moved until the region ends. The generated code skips the bytes the region took, and nothing else may use the original
+reader or writer in between:
+
+```csharp
+var __bits = new FormatBitReader(ref reader);
+T __value = T.Read(ref __bits, ...);
+reader.Skip(__bits.Finish(180, true, true));    // fill, always, strict; returns the bytes the region took
+```
+
+```csharp
+var __bits = new FormatBitWriter(ref writer);
+this.value.Write(ref __bits, ...);
+writer.AddWritten(__bits.Finish(180, true));
+```
+
+The stream variants take the stream reader or writer itself (`new FormatStreamBitReader(reader)`; `Finish` returns nothing).
+
+| Format | C# |
+|---|---|
+| `bit` | `bool` |
+| `{uint: n}` | `uint` for a width up to 32, else `ulong`; a width given by an expression is a `ulong` |
+| `{int: n}` | `int` for a width up to 32, else `long`; a width given by an expression is a `long` |
+| `{uint: n, excess: k}` | the value without the bias: `int` when its range fits, else `long` |
+| `{bitvar: g}` | `uint` when `max` is at most 32 bits (the default), else `ulong` |
+| `{bits: T}` | `T`'s type |
+| `{array: T, total: n}` | `T[]` like other arrays |
+
+A struct or variant made of bits (it is only used inside a region) has `Read(ref FormatBitReader reader, ...params)` and
+`Write(ref FormatBitWriter writer, ...params)` (stream: `Read(FormatStreamBitReader reader, ...)`, `Write(FormatStreamBitWriter writer, ...)`)
+and does **not** implement `IFormatSerializable`. A variant with a bit tag has a `Case` enum whose underlying type is `uint` (or `ulong`).
+`validateRanges` and `validateStrings` (which also decides whether the padding is checked strictly) work as for other types.
+
+An array with a `total` is read element by element until the weights add up to the total. A struct or variant with `weight:` has
+`public readonly long Weight()` (a bit weighs 1), and the reader fails when an element goes past the total, when an element reads nothing and
+weighs 0, when a weight is negative or above `int.MaxValue` (like in the simulator), or when the number of elements reaches `MaxCount`.
+The writer fails when the elements don't add up to the total, or one follows after it was reached. A member called `Weight` of a type with
+a `Weight()` method is renamed `WeightValue`; other types keep the name. `virtual` fields are calculated and can be used in expressions, but are
+neither stored nor written.
+
+The options `bitReader` and `bitWriter` (advanced) name the runtime types of a custom runtime; they default to the ones above.
 
 ## Runtime
 
@@ -66,9 +117,17 @@ writer: `Read<Kind>()` / `Write<Kind>(value)` for every primitive (`U8`, `I16LE`
 `UuidLE`, `F16LE` (as `System.Half`), `F64BE`, ...), `ReadUtf8(count, strict)`, `ReadUtf8Zero(strict)`, `ReadBytes(count)`,
 `Slice(length)`, `CheckCount(count, minElementSize, max)`, `Utf8Length(text)`, for padded strings
 `ReadUtf8Padded(count, pad, strict)`, `ReadUtf8Terminated(count, strict, checkPadding)` and
-`WriteUtf8Padded(text, count, pad)`, for filled sized values `SkipFill(pattern, check)` and `WriteFill(pattern, count)`. For `eof` lengths, span readers
+`WriteUtf8Padded(text, count, pad)`, for filled sized values `SkipFill(pattern, check)` and `WriteFill(pattern, count)`, for `align` fields
+`Position` (readers; `Written` for writers) and `Align(start, to, fill, strict, max)` (readers) / `Align(start, to, fill, max)` (writers), where `start` is
+the position noted at the start of the struct or of the `from` field and `max` is -1 for no limit. For `sizeof` and `crc32` of computed fields the writer
+is created over an `ArrayBufferWriter<byte>` (spans) or a `MemoryStream` (streams) and the checksum is `FormatCrc32.Compute(ReadOnlySpan<byte>)`
+returning a `uint`, a static class in `runtimeNamespace`. For `eof` lengths, span readers
 need `Remaining`; stream readers need `AtEnd`, `ReadToEnd()` and `ReadUtf8ToEnd(strict)`. `strict` is true when `validateStrings` is on
-and rejects invalid UTF-8 with the exception type.
+and rejects invalid UTF-8 with the exception type. For bit regions the runtime needs the bit reader and writer types of the
+options `bitReader` and `bitWriter`: constructors over the reader and writer, `ReadBit`, `ReadBits(width)`, `ReadSignedBits(width)`,
+`ReadBitVar(group, maxBits)`, `CheckCount(count, minElementSize, max)`, `Finish(fill, always, strict)` for readers and `WriteBit`,
+`WriteBits(value, width)`, `WriteSignedBits(value, width)`, `WriteBitVar(value, group, maxBits)`, `Finish(fill, always)` for writers; for spans
+`Finish` returns the number of bytes the region took, which the generated code passes to the reader's `Skip(count)` and the writer's `AddWritten(count)`.
 
 ASCII and Latin-1 strings use the same methods with `String` for `Utf8` and a `FormatEncoding` (`Ascii`, `Latin1`)
 before `strict` when reading and last when writing: `ReadString(count, encoding, strict)`, `ReadStringZero`,

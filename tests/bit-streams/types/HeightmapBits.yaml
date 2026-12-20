@@ -1,0 +1,4 @@
+struct: HeightmapBits
+fields:
+  - {name: maxBits, type: {uint: 8}, max: 32}
+  - {name: nodes, type: {array: "HeightmapNode(maxBits)", total: 256}}

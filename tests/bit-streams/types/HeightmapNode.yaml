@@ -1,0 +1,14 @@
+struct: HeightmapNode
+params: {maxBits: u8}
+doc: marker 00 repeat, 01 steps, 10 small variations, 11 raw. The live Kotlin scheme.
+weight: "marker == 0 ? count : (marker == 1 ? stepCount + 1 : (marker == 2 ? n + 1 : n))"
+fields:
+  - {name: marker, type: {uint: 2}}
+  - {name: count, type: {bitvar: 3}, if: "marker == 0", min: 1}
+  - {name: value, type: {uint: maxBits}, if: "marker == 0"}
+  - {name: base, type: {uint: maxBits}, if: "marker == 1 || marker == 2"}
+  - {name: stepCount, type: {bitvar: 3}, if: "marker == 1", min: 2}
+  - {name: step, type: {uint: 3, excess: 4}, if: "marker == 1", doc: "Offset-binary, 000 = -4, 100 = 0, 111 = +3."}
+  - {name: n, type: {bitvar: 3}, if: "marker >= 2", min: 1}
+  - {name: deltas, type: {array: {uint: 3, excess: 4}, length: n}, if: "marker == 2"}
+  - {name: values, type: {array: {uint: maxBits}, length: n}, if: "marker == 3"}

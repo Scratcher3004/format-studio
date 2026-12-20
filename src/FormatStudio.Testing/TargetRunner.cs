@@ -32,17 +32,46 @@ public static class TargetRunner
     public static bool Supports(FormatProject project, CodegenTarget target) =>
         project.Generators.Find(target.Generator) is CSharpGenerator or JavaGenerator or CGenerator;
 
-    /// <summary>Runs the cases with one compilation of the target's code, and for Java one JVM.</summary>
-    /// <exception cref="GeneratedCodeException">The code doesn't generate or compile, or there is no JDK for a Java target.</exception>
+    /// <summary>
+    /// Runs the cases with one compilation of the target's code, and for Java one JVM. For a C# or Java target, structs wrapping the
+    /// aliases of bit regions are part of a copy of the project that generates and runs (an alias has no class, so no <c>read</c>
+    /// of its own); the project itself is not changed.
+    /// </summary>
+    /// <exception cref="GeneratedCodeException">The code doesn't generate or compile, there is no JDK for a Java target, or a definition is named like a wrapper.</exception>
     public static IReadOnlyList<CaseResult> Run(FormatProject project, CodegenTarget target, TargetTools tools, TestFilter? filter = null)
     {
         if (!Supports(project, target))
             throw new GeneratedCodeException($"Target '{target.Name}': tests run against C#, Java and C targets, not {target.Generator}");
+        var wrappers = project.Generators.Find(target.Generator) is JavaGenerator or CSharpGenerator ? RegionWrappers(project) : [];
+        if (wrappers.Count == 0) return Run(project, target, tools, filter ?? TestFilter.All, new Dictionary<string, string>());
+        if (wrappers.Values.FirstOrDefault(w => project.Find(w.Definition.Name) != null).Definition is { } taken)
+            throw new GeneratedCodeException($"{taken.Name} is the name of a wrapper that tests bit regions through, and a definition of the project is named like that");
+        var copy = project.With(wrappers.Values.Select(w => (TypeDef)w.Definition));
+        copy.Tests.AddRange(project.Tests);
+        return Run(copy, target, tools, filter ?? TestFilter.All, wrappers.ToDictionary(w => w.Key, w => w.Value.Definition.Name));
+    }
+
+    /// <summary>A struct <c>FsRegion_Alias {v: Alias}</c> for every alias of a bit region, by the alias's name.</summary>
+    private static Dictionary<string, (StructDef Definition, AliasDef Alias)> RegionWrappers(FormatProject project)
+    {
+        var wrappers = new Dictionary<string, (StructDef, AliasDef)>(StringComparer.Ordinal);
+        foreach (var alias in project.Types.Values.OfType<AliasDef>().Where(a => a.Owner == null && a.SkipCodegen == null && project.Unalias(a.Target) is BitRegionRef))
+        {
+            var wrapper = new StructDef { Name = "FsRegion_" + alias.Name };
+            wrapper.Fields.Add(new FieldDef { Name = "v", Type = new NamedRef(alias.Name) });
+            wrappers[alias.Name] = (wrapper, alias);
+        }
+
+        return wrappers;
+    }
+
+    private static IReadOnlyList<CaseResult> Run(FormatProject project, CodegenTarget target, TargetTools tools, TestFilter filter, IReadOnlyDictionary<string, string> wrapperNames)
+    {
         var output = CodeGeneration.Generate(project, target);
         if (output.Diagnostics.HasErrors) throw new GeneratedCodeException(string.Join("\n", output.Diagnostics.Where(d => d.Severity == Severity.Error)));
 
-        var planner = new Planner(project, target, output);
-        var plans = project.Tests.Where((filter ?? TestFilter.All).Matches).Select(planner.For).ToList();
+        var planner = new Planner(project, target, output, wrapperNames);
+        var plans = project.Tests.Where(filter.Matches).Select(planner.For).ToList();
         var jobs = plans.SelectMany(p => p.Jobs).ToList();
         IReadOnlyList<HarnessAnswer> answers = [];
         if (jobs.Count > 0)
@@ -81,7 +110,7 @@ public static class TargetRunner
         public static Framed Skipped(string reason) => new(null, reason, [], null, 0);
     }
 
-    private sealed class Planner(FormatProject project, CodegenTarget target, GeneratedOutput output)
+    private sealed class Planner(FormatProject project, CodegenTarget target, GeneratedOutput output, IReadOnlyDictionary<string, string> wrapperNames)
     {
         private readonly Codec _codec = new(project);
 
@@ -179,7 +208,7 @@ public static class TargetRunner
                     {
                         value = new RandomValues(project, Simulator.FuzzSeed(fuzz.Seed, name, i)).Generate(type);
                     }
-                    catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException)
+                    catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException or NoRandomValueException)
                     {
                         continue;
                     }
@@ -295,14 +324,44 @@ public static class TargetRunner
 
         private static string? Name(TypeRef? type) => (type as NamedRef)?.Name;
 
+        /// <summary>Whether the integer arguments of a reference are in the range of the parameters' (integer) types, so that they are valid C# literals of them.</summary>
+        private static bool ArgumentsFit(StructDef definition, NamedRef called) =>
+            definition.Params.Zip(called.Arguments).All(pair => pair.First.Type is PrimitiveRef primitive && Primitives.IsInteger(primitive.Kind)
+                && decimal.TryParse(pair.Second.Trim(), System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var number)
+                && Primitives.Range(primitive.Kind) is var (min, max) && number >= min && number <= max);
+
         /// <summary>The name of the generated type with a <c>Read</c> of its own for <paramref name="type"/>, or null and why not.</summary>
         /// <param name="text">The type as the case writes it, for the reason.</param>
         private string? Generated(TypeRef type, string? text, out string? reason)
         {
+            // The alias of a bit region is read through its wrapper struct, which reads and writes the same bytes.
+            if (type is NamedRef { IsPlain: true } region && wrapperNames.TryGetValue(region.Name, out var wrapperName) && output.FileOf(wrapperName) != null)
+            {
+                reason = null;
+                return wrapperName;
+            }
+
             var definition = type is NamedRef named ? project.Find(named.Name) : null;
             while (definition is AliasDef { Target: NamedRef target }) definition = project.Find(target.Name);
+            // The Java harness reads a struct with parameters by reflection, with the case's arguments (integers, without spaces: a token of the job line);
+            // the C# harness calls Read and Write with them as literals, which its parameter types must hold.
+            if (type is NamedRef { Arguments.Count: > 0 } called && definition is StructDef { Params.Count: > 0 } parameterized && definition == project.Find(called.Name)
+                && project.Generators.Find(target.Generator) is JavaGenerator or CSharpGenerator && parameterized.Params.Count == called.Arguments.Count
+                && (project.Generators.Find(target.Generator) is JavaGenerator || ArgumentsFit(parameterized, called))
+                && called.Arguments.All(a => long.TryParse(a.Trim(), System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out _))
+                && !new Validation.Domains(project).IsBit(parameterized) && parameterized.Owner == null && output.FileOf(parameterized.QualifiedName) != null)
+            {
+                reason = null;
+                return $"{parameterized.Name}({string.Join(",", called.Arguments.Select(a => a.Trim()))})";
+            }
+
             reason = definition switch
             {
+                not null when new Validation.Domains(project).IsBit(definition) =>
+                    $"{definition.Name} is made of bits, which only exist inside a bits region (it has no Read of its own that reads bytes)",
+                StructDef { Params.Count: > 0 } when type is NamedRef { Arguments.Count: > 0 } && project.Generators.Find(target.Generator) is CSharpGenerator =>
+                    $"{definition.Name} has parameters, and the arguments aren't integers that fit their types (the C# harness passes them to Read and Write as literals)",
+                StructDef { Params.Count: > 0 } => $"{definition.Name} has parameters, which its generated Read takes as arguments (the harness only reads types without them)",
                 null or not (StructDef or BitfieldDef or VariantDef { Tag: not null }) =>
                     $"{text ?? type.ToString()} has no generated Read of its own (structs, bitfields and variants with a tag have)",
                 { Owner: { } library } => $"{definition.Name} is from the library {library.Name}",

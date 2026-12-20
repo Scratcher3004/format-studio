@@ -28,6 +28,8 @@ hold:
 - `const` fields of numbers, bools and enums, e.g. padding (`{name: pad, type: u32, const: 0}`)
 - as the last field, a runtime array `T[eof]`: as many elements as there is room for
 
+The 24 and 40 bit integers (`u24`, `i24`, `u40`, `i40`) are an error too: they have no aligned memory layout. So is an `align` field: a memory layout has no padding of its own, declare it as a field (`u8[4]`) instead. The [bit region](dsl.md#bit-regions) constructs (`bit`, `{uint: n}`, `{int: n}`, `{bitvar: g}`, `{bits: T}`, arrays with a `total`, `weight`, `virtual` fields) are rejected, too: a definition that uses one is reported as an error ("has the type uint(3), which has no fixed size") and left out, in `java-memory` and in `glsl`, as the bits of a region have no byte layout.
+
 Everything whose size depends on the data is an error: variable length integers, strings, `T?`, maps, arrays with a
 length prefix or expression, `if`, `computed`, variants. So are bit fields, struct parameters, native types, bindings
 and library definitions; `skipCodegen` leaves such definitions out of a target.

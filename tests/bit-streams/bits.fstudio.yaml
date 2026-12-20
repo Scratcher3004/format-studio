@@ -1,0 +1,13 @@
+name: bit-streams
+description: >-
+  The bit-stream formats of the MCCS world format (paletted RLE, light, heightmap) and its texture runs, as a test fixture of
+  the bit regions of Format Studio: golden vectors, negative cases and the wrappers the fuzz tests use.
+defaults:
+  endian: big
+  length: varint32
+  string: utf8
+  check: warn
+sources:
+  - types/**/*.yaml
+tests:
+  - tests/**/*.yaml

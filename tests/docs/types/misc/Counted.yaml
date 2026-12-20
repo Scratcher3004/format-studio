@@ -1,0 +1,7 @@
+struct: Counted
+doc: A list whose count is a virtual field the later fields can use.
+fields:
+  - {name: items, type: "u16[varint32]", maxItems: 100}
+  - {name: count, type: varint32, computed: "len(items)", virtual: true, doc: "The number of items."}
+  - {name: names, type: "Utf[count]", doc: One name per item.}
+  - {name: marker, type: u8, const: 7}

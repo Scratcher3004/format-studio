@@ -1,0 +1,3 @@
+alias: PadInt5
+doc: int 5.
+type: {bits: {int: 5}, fill: 0xb4, always: true, check: strict}

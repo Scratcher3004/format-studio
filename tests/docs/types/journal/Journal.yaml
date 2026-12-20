@@ -1,0 +1,8 @@
+struct: Journal
+doc: One journal entry, in the journal region of 8 blocks (4096 bytes), zero padded.
+fields:
+  - {name: magic, type: i32, const: 0x4d43434a, doc: "MCCJ as ASCII."}
+  - {name: phase, type: JournalPhase}
+  - {name: kind, type: i32, min: 0, max: 3, computed: "tagof(body)", doc: "0 none (cleared), 1 chunk, 2 world NBT, 3 chunk batch."}
+  - {name: body, type: JournalBody, tag: kind}
+  - {name: padding, type: {align: 4096, max: 4096, check: ignore}}

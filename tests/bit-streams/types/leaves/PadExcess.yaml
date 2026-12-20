@@ -1,0 +1,3 @@
+alias: PadExcess
+doc: "uint 3, excess 4: -4 to 3 (the heightmap steps)."
+type: {bits: {uint: 3, excess: 4}, fill: 0xb4, always: true, check: strict}

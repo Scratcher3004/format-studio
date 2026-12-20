@@ -15,4 +15,8 @@
         <ProjectReference Include="..\FormatStudio.Runtime\FormatStudio.Runtime.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="FormatStudio.Tests" />
+    </ItemGroup>
+
 </Project>

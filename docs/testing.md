@@ -44,7 +44,7 @@ other diagnostics.
 | Key | Meaning |
 | --- | --- |
 | `name` | The case's name; unique in its file (`sample` is the old name) |
-| `type` | A type expression, e.g. `Handshake`, `Slot[]` or `zlib(Slot)`; the suite's type when left out |
+| `type` | A type expression, e.g. `Handshake`, `Slot[]`, `zlib(Slot)` or `Section(1, false, Mode::off)` (a struct with parameters, with constant arguments); the suite's type when left out |
 | `value` | A value as JSON/YAML, as on the Simulate page |
 | `hex` | The expected bytes in hex; spaces, `0x`, `:` and `-` are ignored. `auto` to have them filled in ([below](#updating-expected-results)) |
 | `file` | A file with the expected bytes instead of `hex`, relative to the test file |
@@ -145,6 +145,10 @@ the same values on every machine, so a failure in CI happens locally as well. A 
 many of its values failed and the first one, which `format-studio encode <type> --json` repeats. A fuzz case has no
 `value`, `hex`, `file` or `expect`.
 
+A value that can't be made up is not a failure: a list with a `total` of whole elements may have no element that fits what is left
+of the total, and the seed is skipped (the report counts fewer values; `roundtrip` tells how many seeds were skipped). A type for which every seed is skipped fails ("no random value fits"), as it tested nothing: its `total` or weights can't be met. Types made of bits only exist inside a
+[bit region](dsl.md#bit-regions) and are left out of the types fuzzed when none is named; name a struct that holds a region.
+
 ## Updating expected results
 
 When a format changes on purpose, its cases' expected bytes and values change with it. `format-studio test --update`
@@ -190,7 +194,10 @@ run, for Java one JVM and for C one process, it reads the bytes of each case and
 
 The decoded value and warnings are checked by the simulator only, and so is failing to encode: the generated code only
 gets bytes. Cases of types without a generated `Read` of their own, such as `Slot[]` or a `u8`, are skipped with the
-reason, as are types from libraries. Results are named `suite/name [target]` and counted per target.
+reason, as are types from libraries and, for C, structs with parameters. The Java and C# harnesses read a struct with parameters when the
+case gives integer arguments (`type: "RleRegion(4, 0)"`; Java by reflection, C# as literals passed to `Read` and `Write`), and the alias of a [bit region](dsl.md#bit-regions) through a wrapper struct that is
+part of a copy of the project that the cases run against (the project itself is not changed; a definition named `FsRegion_<Alias>` is an error); an argument must fit the type of its parameter (the Java type, or for C# the range of the integer type; a case whose arguments don't fit is skipped for C#). The golden vectors of bit regions run against `java-stream`, `csharp` and `csharp-stream` this way. A C target of a
+project with bit regions reports their errors and runs no case (the C generator doesn't support bit regions). Results are named `suite/name [target]` and counted per target.
 
 Generated code may be stricter than the simulator: a Java enum can't hold a value that isn't a member, so the generated
 Java throws where the simulator only warns. `skip-targets` leaves such a case out for the targets or generators it
@@ -222,6 +229,15 @@ public void Case(string id)
 A target is compiled once, when its first case runs. Without a JDK the Java cases are skipped, and without a C
 compiler the C cases; code that doesn't
 compile fails each of the target's cases with the compiler's errors.
+
+## Checking the layout tables
+
+The [layout tables](docs.md) of the generated documentation (offsets, sizes, conditions) are checked against the simulator
+with `format-studio docs verify [types] [--iterations n] [--seed s]`: random values are encoded, decoded with the byte
+tree, and every row with a known offset or size must be where and as long as the table says (a size that is an expression, such as
+`count * 36`, is evaluated for the decoded value). Structs that can't be checked
+(native types without their plugin) are listed as skipped. In a unit test, `LayoutVerifier.Check(project, types, iterations,
+seed)` from FormatStudio.Testing returns the failures and the skipped definitions.
 
 ## Running tests
 

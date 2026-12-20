@@ -1,0 +1,8 @@
+variant: LightNode
+doc: One node of a light stream.
+tag: {uint: 2}
+cases:
+  - {name: arbitrary, tag: 0, type: LightArbitrary, weight: count}
+  - {name: repeat, tag: 1, type: LightRun, weight: count}
+  - {name: increasing, tag: 2, type: LightRun, weight: count}
+  - {name: decreasing, tag: 3, type: LightRun, weight: count}

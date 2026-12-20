@@ -1,0 +1,5 @@
+struct: LightRun
+doc: Value or start first, then count (unlike RLE).
+fields:
+  - {name: value, type: {uint: 4}}
+  - {name: count, type: {bitvar: 3}, min: 1}

@@ -1,0 +1,3 @@
+alias: PadSparse
+doc: A region of one sparse node.
+type: {bits: SparseNode, fill: 0xb4, always: true, check: strict}

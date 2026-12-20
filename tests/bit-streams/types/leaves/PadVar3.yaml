@@ -1,0 +1,3 @@
+alias: PadVar3
+doc: bitvar groups of 3 bits.
+type: {bits: {bitvar: 3}, fill: 0xb4, always: true, check: strict}

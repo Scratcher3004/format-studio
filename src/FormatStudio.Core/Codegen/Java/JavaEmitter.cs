@@ -41,6 +41,13 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     protected JavaOptions Options => options;
 
+    protected override bool SupportsBitStreams => true;
+
+    private Validation.Domains? _domains;
+
+    /// <summary>Whether a definition is made of bits (bit regions' content): it is read and written with <c>FormatBitReader</c> and <c>FormatBitWriter</c>, and isn't <c>FormatSerializable</c>.</summary>
+    protected bool IsBit(TypeDef definition) => (_domains ??= new Validation.Domains(Project)).IsBit(definition);
+
     /// <summary>Adds members at the end of the class (or enum) of a definition, after the generated ones.</summary>
     protected virtual void TypeMembers(TypeDef definition, CodeWriter w)
     {
@@ -60,7 +67,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     /// <summary>The <c>implements</c> clause of a struct; none for a struct with parameters, which can't be read without them.</summary>
     private string Implements(StructDef structDef, string interfaceName) =>
-        structDef.Params.Count > 0 ? "" : $" implements {StructInterfaces(structDef, interfaceName)}";
+        structDef.Params.Count > 0 || IsBit(structDef) ? "" : $" implements {StructInterfaces(structDef, interfaceName)}";
 
     protected string PackagePath(string package) => package.Replace('.', '/');
 
@@ -96,10 +103,15 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     private string Member(string name) => Reserved.Contains(name) || ReservedMembers.Contains(name) ? name + "Value" : Id(name);
 
     /// <summary>The Java name of a struct's field: a public field, or with <c>records</c> a record component.</summary>
-    protected string FieldMember(string name) => options.Records && RecordReserved.Contains(name) ? name + "Value" : Member(name);
+    protected string FieldMember(string name, TypeDef? owner = null) =>
+        options.Records && (RecordReserved.Contains(name) || IsWeightMethod(name, owner)) ? name + "Value" : Member(name);
+
+    /// <summary>Whether a name clashes with the <c>weight()</c> method of a struct with a weight (a record component would get that accessor).</summary>
+    private static bool IsWeightMethod(string name, TypeDef? owner) => name == "weight" && owner is StructDef { Weight: not null };
 
     // Fields are read through the accessor of a record.
-    protected override string MemberName(string name, string owner) => options.Records ? FieldMember(name) + "()" : FieldMember(name);
+    protected override string MemberName(string name, string owner) =>
+        options.Records && Project.Find(owner) is not BitfieldDef ? FieldMember(name, Project.Find(owner)) + "()" : FieldMember(name, Project.Find(owner));
 
     private string EnumMember(string name) => EnumReserved.Contains(name) || ReservedMembers.Contains(name) ? name + "_" : Id(name);
 
@@ -154,9 +166,10 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         PrimitiveKind.U8 or PrimitiveKind.U16 => "int",
         PrimitiveKind.I8 => "byte",
         PrimitiveKind.I16 => "short",
-        PrimitiveKind.I32 or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => "int",
+        PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.I32 or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => "int",
         PrimitiveKind.U32 or PrimitiveKind.VarUInt32 => "long",
-        PrimitiveKind.U64 or PrimitiveKind.VarUInt64 or PrimitiveKind.I64 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag64 => "long",
+        PrimitiveKind.U40 or PrimitiveKind.I40 or PrimitiveKind.U64 or PrimitiveKind.VarUInt64 or PrimitiveKind.I64
+            or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag64 => "long",
         PrimitiveKind.F16 or PrimitiveKind.F32 => "float",
         PrimitiveKind.F64 => "double",
         _ => "java.util.UUID",
@@ -240,6 +253,10 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
             OptionalRef optional => Type(optional.Inner, true),
             SizedRef sized => Type(sized.Inner),
             FixedPointRef => "double",
+            BitRef => "boolean",
+            BitIntRef bits => BitIntType(bits),
+            BitVarRef bitvar => bitvar.Max <= 31 ? "int" : "long",
+            BitRegionRef region => Type(region.Inner),
             NamedRef named when BoundType(named) is { } bound => bound,
             NamedRef named => Definition(named.Name) switch
             {
@@ -247,10 +264,26 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
                 EnumDef enumDef when IsOpen(enumDef) => EnumType(enumDef),
                 var definition => TypeName(definition),
             },
+            AlignRef => throw new CodegenException("align has no value"),
             _ => throw new CodegenException($"Unsupported type {type}"),
         };
         return boxed ? Box(result) : result;
     }
+
+    /// <summary>
+    /// The Java type of a bit integer: <c>int</c> when every value of its literal width fits, else <c>long</c> (also for a width that is an
+    /// expression). A 64-bit unsigned integer keeps its bits in a long, as <c>u64</c> does.
+    /// </summary>
+    private static string BitIntType(BitIntRef bits)
+    {
+        if (bits.LiteralWidth is not { } width) return "long";
+        if (bits.Signed) return width <= 32 ? "int" : "long";
+        var max = (width >= 64 ? 18446744073709551615m : (decimal)((1UL << (int)width) - 1)) - bits.Excess;
+        return -(decimal)bits.Excess >= int.MinValue && max <= int.MaxValue ? "int" : "long";
+    }
+
+    /// <summary>Whether a bit type is a 64-bit unsigned integer, whose Java values can be negative.</summary>
+    private static bool IsUnsigned64(TypeRef type) => type is BitIntRef { Signed: false, Excess: 0, LiteralWidth: 64 } or BitVarRef { Max: 64 };
 
     protected string FieldType(FieldDef field) => Type(field.Type, field.If != null);
 
@@ -325,8 +358,8 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         builder.Append("// Do not edit: change the format definitions and regenerate.\n");
         var package = Current != null ? PackageOf(Current) : options.Package;
         builder.Append($"package {package};\n\n");
-        var runtime = new[] { "FormatDataException", "FormatEncoding", "FormatPacket", "FormatPacketVisitor", "FormatReader", "FormatSerializable", "FormatTextPacket",
-                "FormatTextPacketVisitor", "FormatWriter" }
+        var runtime = new[] { "FormatBitReader", "FormatBitWriter", "FormatDataException", "FormatEncoding", "FormatPacket", "FormatPacketVisitor", "FormatReader",
+                "FormatSerializable", "FormatTextPacket", "FormatTextPacketVisitor", "FormatWriter" }
             .Where(name => System.Text.RegularExpressions.Regex.IsMatch(body, $@"\b{name}\b"))
             .Select(name => $"{options.RuntimePackage}.{name}");
         var imports = runtime.Concat(FileImports()).Where(i => i[..i.LastIndexOf('.')] != package).Distinct().Order(StringComparer.Ordinal).ToList();
@@ -383,6 +416,8 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     }
 
     protected override string ByteLength(Value value) => $"(long) FormatWriter.utf8Length({value.Raw})";
+
+    protected override string BitLength(string value) => $"(64L - Long.numberOfLeadingZeros({value}))";
 
     protected override string TagNumber(Value value)
     {
@@ -543,8 +578,8 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         if (options.Records)
         {
             // The fields' documentation goes to the record's @param tags.
-            Doc(w, structDef.Doc, fields.Select(f => $"@param {FieldMember(f.Name)} {Escape(FieldRemarks(f))}").ToList(), remarks);
-            w.OpenInline($"public record {name}({string.Join(", ", fields.Select(f => $"{FieldType(f)} {FieldMember(f.Name)}"))}){Implements(structDef, interfaceName)}");
+            Doc(w, structDef.Doc, fields.Select(f => $"@param {FieldMember(f.Name, structDef)} {Escape(FieldRemarks(f))}").ToList(), remarks);
+            w.OpenInline($"public record {name}({string.Join(", ", fields.Select(f => $"{FieldType(f)} {FieldMember(f.Name, structDef)}"))}){Implements(structDef, interfaceName)}");
         }
         else
         {
@@ -565,7 +600,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         {
             Doc(w, field.Doc, field.Title != null ? $"Schema name: {field.Title}." : null, $"Wire: {Describe(field.Type)}.",
                 field.If != null ? $"Only present if {field.If}." : null);
-            w.Line($"public {FieldType(field)} {FieldMember(field.Name)};");
+            w.Line($"public {FieldType(field)} {FieldMember(field.Name, structDef)};");
             w.Line();
         }
 
@@ -581,7 +616,17 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         ReadMethod(structDef, w);
         w.Line();
         WriteMethod(structDef, w);
-        TypeMembers(structDef, w);
+        if (structDef.Weight != null)
+        {
+            w.Line();
+            w.Line("/** What this value counts for in an array with a total. */");
+            w.OpenInline("public long weight()");
+            w.Line($"return {StructWeight(structDef, field => $"this.{MemberName(field.Name, structDef.Name)}")};");
+            w.Close();
+        }
+
+        // The members of a subclass (codecs) read and write bytes.
+        if (!IsBit(structDef)) TypeMembers(structDef, w);
         w.Close();
         return Header(w.ToString());
     }
@@ -593,7 +638,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         field.If != null ? $"Only present if {field.If}." : null,
     }.Where(r => r != null));
 
-    private string Access(FieldDef field, string prefix) => field.IsInput ? prefix + FieldMember(field.Name) : $"__{field.Name}";
+    private string Access(StructDef structDef, FieldDef field, string prefix) => field.IsInput ? prefix + FieldMember(field.Name, structDef) : $"__{field.Name}";
 
     private string NotEqual(FieldDef field, string left, string right) =>
         Unalias(field.Type) is StringRef ? $"!java.util.Objects.equals({left}, {right})" : $"{left} != {right}";
@@ -601,7 +646,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     private void ReadMethod(StructDef structDef, CodeWriter w)
     {
         var name = structDef.Name;
-        w.OpenInline($"public static {name} read(FormatReader reader{ParameterList(structDef)}) throws {IOException}");
+        w.OpenInline($"public static {name} read({(IsBit(structDef) ? "FormatBitReader" : "FormatReader")} reader{ParameterList(structDef)}) throws {IOException}");
         if (options.Records)
         {
             // A record is created from all of its components at once: they are read into locals first.
@@ -609,17 +654,17 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
             foreach (var field in fields)
             {
                 var type = FieldType(field);
-                w.Line($"{type} {Access(field, "__")} = {DefaultValue(type)};");
+                w.Line($"{type} {Access(structDef, field, "__")} = {DefaultValue(type)};");
             }
 
-            ReadFields(structDef, w, f => Access(f, "__"));
-            w.Line($"return new {name}({string.Join(", ", fields.Select(f => Access(f, "__")))});");
+            ReadFields(structDef, w, f => Access(structDef, f, "__"));
+            w.Line($"return new {name}({string.Join(", ", fields.Select(f => Access(structDef, f, "__")))});");
             w.Close();
             return;
         }
 
         w.Line($"{name} result = new {name}();");
-        ReadFields(structDef, w, f => Access(f, "result."));
+        ReadFields(structDef, w, f => Access(structDef, f, "result."));
         w.Line("return result;");
         w.Close();
     }
@@ -640,6 +685,17 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     protected override void CheckRange(StructDef structDef, FieldDef field, string value, CodeWriter w)
     {
+        if (options.ValidateRanges && Unalias(field.Type) is BitIntRef or BitVarRef)
+        {
+            // Bit integers are at most 64 bits wide and signed in a long, unless they are the 64-bit unsigned ones, which compare as unsigned like a u64.
+            var unsigned64 = IsUnsigned64(Unalias(field.Type));
+            var bitChecks = new List<string>();
+            if (field.Min is { } min) bitChecks.Add(unsigned64 ? $"Long.compareUnsigned({value}, {LongLiteral(min)}) < 0" : $"(long) {value} < {min.ToString(CultureInfo.InvariantCulture)}L");
+            if (field.Max is { } max) bitChecks.Add(unsigned64 ? $"Long.compareUnsigned({value}, {LongLiteral(max)}) > 0" : $"(long) {value} > {max.ToString(CultureInfo.InvariantCulture)}L");
+            if (bitChecks.Count > 0) w.Line($"if ({string.Join(" || ", bitChecks)}) {Throw(Literal($"{structDef.Name}.{field.Name} is out of range"))}");
+            return;
+        }
+
         if (!options.ValidateRanges || Unalias(field.Type) is not PrimitiveRef { Kind: not PrimitiveKind.Uuid and not PrimitiveKind.Bool } primitive) return;
         var kind = primitive.Kind;
         var checks = new List<string>();
@@ -671,8 +727,10 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
                 if (IsOpen(enumDef)) return TypedLiteral(number, EnumType(enumDef));
                 var byValue = enumDef.FindByValue((long)number) ?? throw new CodegenException($"{number} is not a member of {enumDef.Name}");
                 return $"{TypeName(enumDef)}.{EnumMember(byValue.Name)}";
-            case PrimitiveRef { Kind: PrimitiveKind.Bool }:
+            case PrimitiveRef { Kind: PrimitiveKind.Bool } or BitRef:
                 return constant.GetValueKind() == JsonValueKind.True ? "true" : "false";
+            case BitIntRef or BitVarRef:
+                return TypedLiteral(Simulation.JsonValues.Number(constant) ?? throw new CodegenException($"Invalid const {constant}"), Type(resolved));
             case PrimitiveRef { Kind: PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64 } primitive:
                 return $"({PrimitiveType(primitive.Kind)}) {Simulation.JsonValues.Double(constant)?.ToString("R", CultureInfo.InvariantCulture)}d";
             case PrimitiveRef { Kind: not PrimitiveKind.Uuid } primitive:
@@ -686,9 +744,10 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
 
     private void WriteMethod(StructDef structDef, CodeWriter w)
     {
-        if (structDef.Params.Count == 0) w.Line("@Override");
-        w.OpenInline($"public void write(FormatWriter writer{ParameterList(structDef)}) throws {IOException}");
-        WriteFields(structDef, w, f => Access(f, "this."));
+        var bit = IsBit(structDef);
+        if (structDef.Params.Count == 0 && !bit) w.Line("@Override");
+        w.OpenInline($"public void write({(bit ? "FormatBitWriter" : "FormatWriter")} writer{ParameterList(structDef)}) throws {IOException}");
+        WriteFields(structDef, w, f => Access(structDef, f, "this."));
         w.Close();
     }
 
@@ -709,6 +768,37 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         w.Line($"if ({present} == null) {Throw(Literal($"{structDef.Name}.{field.Name} is required when {field.If}"))}");
         return present;
     }
+
+    protected override void ReadMark(string name, string reader, CodeWriter w) => w.Line($"long {name} = {reader}.position();");
+
+    protected override void WriteMark(string name, string writer, CodeWriter w) => w.Line($"long {name} = {writer}.written();");
+
+    protected override void ReadAlign(string reader, string mark, int to, string fillBytes, bool strict, int? max, CodeWriter w) =>
+        w.Line($"{reader}.align({mark}, {to}, new byte[] {{ {JavaFillBytes(fillBytes)} }}, {(options.ValidateStrings && strict ? "true" : "false")}, {max?.ToString(CultureInfo.InvariantCulture) ?? "-1"});");
+
+    protected override void WriteAlign(string writer, string mark, int to, string fillBytes, int? max, CodeWriter w) =>
+        w.Line($"{writer}.align({mark}, {to}, new byte[] {{ {JavaFillBytes(fillBytes)} }}, {max?.ToString(CultureInfo.InvariantCulture) ?? "-1"});");
+
+    protected override void MeasureBegin(string buffer, string writer, CodeWriter w)
+    {
+        w.Line($"java.io.ByteArrayOutputStream {buffer} = new java.io.ByteArrayOutputStream();");
+        w.Line($"FormatWriter {writer} = new FormatWriter({buffer});");
+    }
+
+    protected override void MeasureEnd(string buffer, string encoded, bool crc, CodeWriter w)
+    {
+        w.Line($"byte[] {encoded} = {buffer}.toByteArray();");
+        if (!crc) return;
+        w.Line($"java.util.zip.CRC32 {encoded}Crc = new java.util.zip.CRC32();");
+        w.Line($"{encoded}Crc.update({encoded}, 0, {encoded}.length);");
+    }
+
+    protected override string ByteCount(string encoded) => $"(long) {encoded}.length";
+
+    protected override string Crc32(string encoded) => $"{encoded}Crc.getValue()";
+
+    protected override void CheckComputedValue(StructDef structDef, FieldDef field, string actual, string expected, CodeWriter w) =>
+        w.Line($"if ({NotEqual(field, actual, expected)}) {Throw(Literal($"{structDef.Name}.{field.Name} doesn't match {field.Computed}"))}");
 
     // ------------------------------------------------------------------ reading values
 
@@ -826,7 +916,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         var boxed = Box(elementType);
         var result = Temp("array");
         var elementContext = context.Element();
-        if (array.Length.Kind is LengthKind.Until or LengthKind.Eof)
+        if (array.Length.Kind is LengthKind.Until or LengthKind.Eof or LengthKind.Total)
         {
             var list = Arrays ? Temp("list") : result;
             w.Line($"java.util.List<{boxed}> {list} = new java.util.ArrayList<>();");
@@ -837,6 +927,30 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
                 w.Line($"{elementType} {item} = {Read(array.Element, w, elementContext)};");
                 w.Line($"{list}.add({item});");
                 w.Line($"if ({Condition(array.Length.Expression!, ElementContext(array, item))}) break;");
+            }
+            else if (array.Length.Kind == LengthKind.Total)
+            {
+                // Elements follow until their weights add up to the total (see the simulator, which gives the same errors).
+                var reader = context.Reader;
+                var total = Temp("total");
+                var reached = Temp("reached");
+                var before = Temp("before");
+                var item = Temp("item");
+                var weight = Temp("weight");
+                w.Line($"long {total} = {TotalOf(array.Length, context)};");
+                w.Line($"if ({total} < 0) {Throw($"\"Negative total \" + {total}")}");
+                w.Line($"long {reached} = 0;");
+                w.OpenInline($"while ({reached} < {total})");
+                w.Line($"if ({list}.size() >= {reader}.maxCount()) {Throw($"\"More than \" + {reader}.maxCount() + \" elements\"")}");
+                w.Line($"long {before} = {reader}.position();");
+                w.Line($"{elementType} {item} = {Read(array.Element, w, elementContext)};");
+                w.Line($"long {weight} = {ElementWeight(array.Element, item)};");
+                w.Line($"if ({weight} < 0 || {weight} > Integer.MAX_VALUE) {Throw($"\"The weight of element \" + {list}.size() + \" is \" + {weight} + \", which is not a non-negative integer\"")}");
+                w.Line($"if ({weight} == 0 && {reader}.position() == {before}) {Throw($"\"Element \" + {list}.size() + \" reads nothing and weighs 0, so the list would never end\"")}");
+                w.Line($"if ({reached} + {weight} > {total}) " +
+                       Throw($"\"Element \" + {list}.size() + \" adds \" + {weight} + \" to \" + {reached} + \", which is past the total \" + {total}"));
+                w.Line($"{reached} += {weight};");
+                w.Line($"{list}.add({item});");
             }
             else
             {
@@ -1000,7 +1114,9 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     }
 
     /// <summary>The fill pattern as Java byte literals (bytes are signed, so each is cast).</summary>
-    private static string JavaFillBytes(SizedRef sized) => string.Join(", ", FillBytes(sized).Split(", ").Select(b => "(byte) " + b));
+    private static string JavaFillBytes(SizedRef sized) => JavaFillBytes(FillBytes(sized));
+
+    private static string JavaFillBytes(string fillBytes) => string.Join(", ", fillBytes.Split(", ").Select(b => "(byte) " + b));
 
     private static string What(Context context) => context.Field?.Name ?? "value";
 
@@ -1040,11 +1156,46 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     {
         var items = Temp("items");
         w.Line($"{Type(array)} {items} = {value};");
+        if (array.Length.Kind == LengthKind.Total)
+        {
+            WriteTotalArray(array, items, w, context);
+            return;
+        }
+
         WriteCount(array.Length, Arrays ? $"{items}.length" : $"{items}.size()", w, context, What(context));
         var item = Temp("item");
         w.OpenInline($"for ({Type(array.Element, !Arrays)} {item} : {items})");
         Write(array.Element, item, w, context.Element());
         w.Close();
+    }
+
+    /// <summary>The elements of an array with a total: all of them must be needed to reach it, and none may pass it.</summary>
+    private void WriteTotalArray(ArrayRef array, string items, CodeWriter w, Context context)
+    {
+        var writer = context.Writer;
+        var total = Temp("total");
+        var reached = Temp("reached");
+        var index = Temp("index");
+        var before = Temp("before");
+        var item = Temp("item");
+        var weight = Temp("weight");
+        w.Line($"long {total} = {TotalOf(array.Length, context)};");
+        w.Line($"if ({total} < 0) {Throw($"\"Negative total \" + {total}")}");
+        w.Line($"long {reached} = 0;");
+        w.Line($"int {index} = 0;");
+        w.OpenInline($"for ({Type(array.Element, !Arrays)} {item} : {items})");
+        w.Line($"if ({reached} >= {total}) {Throw($"\"The total \" + {total} + \" is reached, so a reader stops before element \" + {index}")}");
+        w.Line($"long {before} = {writer}.written();");
+        Write(array.Element, item, w, context.Element());
+        w.Line($"long {weight} = {ElementWeight(array.Element, item)};");
+        w.Line($"if ({weight} < 0 || {weight} > Integer.MAX_VALUE) {Throw($"\"The weight of element \" + {index} + \" is \" + {weight} + \", which is not a non-negative integer\"")}");
+        w.Line($"if ({weight} == 0 && {writer}.written() == {before}) {Throw($"\"Element \" + {index} + \" writes nothing and weighs 0, so the list would never end\"")}");
+        w.Line($"if ({reached} + {weight} > {total}) " +
+               Throw($"\"Element \" + {index} + \" adds \" + {weight} + \" to \" + {reached} + \", which is past the total \" + {total}"));
+        w.Line($"{reached} += {weight};");
+        w.Line($"{index}++;");
+        w.Close();
+        w.Line($"if ({reached} != {total}) {Throw($"\"The elements add up to \" + {reached} + \", but the total is \" + {total}")}");
     }
 
     protected override void WriteMap(MapRef map, string value, CodeWriter w, Context context)
@@ -1108,6 +1259,93 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     protected override void WriteDefinition(TypeDef definition, string value, CodeWriter w, Context context) =>
         w.Line($"{value}.write({context.Writer});");
 
+    // ------------------------------------------------------------------ bit streams
+
+    protected override string ReadBit(CodeWriter w, Context context) => $"{context.Reader}.readBit()";
+
+    protected override void WriteBit(string value, CodeWriter w, Context context) => w.Line($"{context.Writer}.writeBit({value});");
+
+    /// <summary>The Java expression <c>raw - excess</c> (or <c>raw + -excess</c>) for a biased integer.</summary>
+    private static string Biased(string raw, long excess) => excess switch
+    {
+        0 => raw,
+        > 0 => $"({raw} - {excess.ToString(CultureInfo.InvariantCulture)}L)",
+        _ => $"({raw} + {(-excess).ToString(CultureInfo.InvariantCulture)}L)",
+    };
+
+    protected override string ReadBits(BitIntRef bits, string width, CodeWriter w, Context context)
+    {
+        var raw = bits.Signed ? $"{context.Reader}.readSignedBits({width})" : $"{context.Reader}.readBits({width})";
+        var value = Biased(raw, bits.Excess);
+        if (options.Unsigned != JavaUnsigned.Checked || !IsUnsigned64(bits)) return BitIntType(bits) == "int" ? $"(int) {value}" : value;
+        var temp = Temp("value");
+        w.Line($"long {temp} = {value};");
+        w.Line($"if ({temp} < 0) {Throw(Literal($"{context.Field?.Name ?? "A value"} doesn't fit a long"))}");
+        return temp;
+    }
+
+    protected override void WriteBits(BitIntRef bits, string width, string value, CodeWriter w, Context context)
+    {
+        if (bits.Signed)
+        {
+            w.Line($"{context.Writer}.writeSignedBits({value}, {width});");
+            return;
+        }
+
+        if (options.Unsigned == JavaUnsigned.Checked && IsUnsigned64(bits))
+        {
+            var temp = Temp("value");
+            w.Line($"long {temp} = {value};");
+            w.Line($"if ({temp} < 0) {Throw(Literal($"{context.Field?.Name ?? "A value"} must not be negative (it is unsigned)"))}");
+            value = temp;
+        }
+
+        w.Line($"{context.Writer}.writeBits({Biased($"(long) {value}", -bits.Excess)}, {width});");
+    }
+
+    protected override string ReadBitVar(BitVarRef bitvar, CodeWriter w, Context context)
+    {
+        var value = $"{context.Reader}.readBitVar({bitvar.Group}, {bitvar.Max})";
+        if (options.Unsigned != JavaUnsigned.Checked || !IsUnsigned64(bitvar)) return bitvar.Max <= 31 ? $"(int) {value}" : value;
+        var temp = Temp("value");
+        w.Line($"long {temp} = {value};");
+        w.Line($"if ({temp} < 0) {Throw(Literal($"{context.Field?.Name ?? "A value"} doesn't fit a long"))}");
+        return temp;
+    }
+
+    protected override void WriteBitVar(BitVarRef bitvar, string value, CodeWriter w, Context context)
+    {
+        if (options.Unsigned == JavaUnsigned.Checked && IsUnsigned64(bitvar))
+        {
+            var temp = Temp("value");
+            w.Line($"long {temp} = {value};");
+            w.Line($"if ({temp} < 0) {Throw(Literal($"{context.Field?.Name ?? "A value"} must not be negative (it is unsigned)"))}");
+            value = temp;
+        }
+
+        w.Line($"{context.Writer}.writeBitVar({value}, {bitvar.Group}, {bitvar.Max});");
+    }
+
+    protected override string ReadBitRegion(BitRegionRef region, CodeWriter w, Context context)
+    {
+        var bits = Temp("bits");
+        var value = Temp("value");
+        w.Line($"FormatBitReader {bits} = new FormatBitReader({context.Reader});");
+        w.Line($"{Type(region.Inner)} {value} = {Read(region.Inner, w, context.WithReader(bits))};");
+        w.Line($"{bits}.finish({region.Fill}, {(region.Always ? "true" : "false")}, {(options.ValidateStrings && StrictBitPadding(region) ? "true" : "false")});");
+        return value;
+    }
+
+    protected override void WriteBitRegion(BitRegionRef region, string value, CodeWriter w, Context context)
+    {
+        var bits = Temp("bits");
+        w.Line($"FormatBitWriter {bits} = new FormatBitWriter({context.Writer});");
+        Write(region.Inner, value, w, context.WithWriter(bits));
+        w.Line($"{bits}.finish({region.Fill}, {(region.Always ? "true" : "false")});");
+    }
+
+    protected override string ItemWeight(string item) => $"{item}.weight()";
+
     // ------------------------------------------------------------------ variants
 
     /// <summary>
@@ -1122,7 +1360,9 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     private PrimitiveKind? KindValueKind(VariantDef variant) => KindEnum(variant)?.Type.Kind ?? TagWire(variant)?.Kind;
 
     /// <summary>The Java type of <c>kind.value</c> of a variant with numeric tags.</summary>
-    private string KindValueType(VariantDef variant) => KindValueKind(variant) is { } kind ? PrimitiveType(kind) : "long";
+    private string KindValueType(VariantDef variant) => variant.Tag != null && Project.Unalias(variant.Tag) is BitIntRef tagBits
+        ? BitIntType(tagBits)
+        : KindValueKind(variant) is { } kind ? PrimitiveType(kind) : "long";
 
     /// <summary>The enum constant of a case in <c>switch</c> labels.</summary>
     private string CaseLabel(VariantDef variant, VariantCase variantCase)
@@ -1149,7 +1389,12 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         var stringTags = Project.TagKind(variant) == VariantTagKind.String;
         var kindType = KindEnum(variant) is { } kindEnum ? TypeName(kindEnum) : "Case";
         Doc(w, variant.Doc, variant.Tag != null ? $"Tag: {Describe(variant.Tag)}." : "The tag is stored outside (see the fields using it).");
-        w.OpenInline($"public final class {name} implements FormatSerializable");
+        // A variant of bits is read and written from a bit region's content, with the readers and writers of bits.
+        var bit = IsBit(variant);
+        var (readerType, writerType) = bit ? ("FormatBitReader", "FormatBitWriter") : ("FormatReader", "FormatWriter");
+        var bitTag = variant.Tag != null ? Project.Unalias(variant.Tag) as BitIntRef : null;
+        if (bitTag != null && bitTag.LiteralWidth == null) throw new CodegenException("The width of the tag of a variant must be a constant");
+        w.OpenInline($"public final class {name}{(bit ? "" : " implements FormatSerializable")}");
 
         if (kindType == "Case")
         {
@@ -1196,9 +1441,15 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         }
 
         var tagWire = TagWire(variant);
-        w.OpenInline($"public static {name} read(FormatReader reader) throws {IOException}");
+        w.OpenInline($"public static {name} read({readerType} reader) throws {IOException}");
         if (variant.Tag != null && stringTags)
             w.Line($"return read(reader, Case.fromTag({Read(variant.Tag, w, Context.Empty)}));");
+        else if (bitTag != null)
+        {
+            // No range check: fromValue rejects everything that is not a case.
+            var raw = $"reader.readBits({bitTag.LiteralWidth})";
+            w.Line($"return read(reader, {kindType}.fromValue({(KindValueType(variant) == "int" ? $"(int) {raw}" : raw)}));");
+        }
         else if (tagWire != null)
         {
             // No range check: fromValue rejects everything that is not a case.
@@ -1211,7 +1462,7 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         w.Close();
         w.Line();
 
-        w.OpenInline($"public static {name} read(FormatReader reader, {kindType} kind) throws {IOException}");
+        w.OpenInline($"public static {name} read({readerType} reader, {kindType} kind) throws {IOException}");
         w.Line($"{name} result = new {name}();");
         w.Line("result.kind = kind;");
         w.OpenInline("switch (kind)");
@@ -1231,16 +1482,17 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         w.Close();
         w.Line();
 
-        w.Line("@Override");
-        w.OpenInline($"public void write(FormatWriter writer) throws {IOException}");
+        if (!bit) w.Line("@Override");
+        w.OpenInline($"public void write({writerType} writer) throws {IOException}");
         if (variant.Tag != null && stringTags) Write(variant.Tag, "this.kind.tag", w, Context.Empty);
+        else if (bitTag != null) w.Line($"writer.writeBits(this.kind.value, {bitTag.LiteralWidth});");
         else if (tagWire != null) w.Line($"writer.write{Method(tagWire)}({WireValue("this.kind.value", KindValueKind(variant)!.Value, tagWire.Kind)});");
         w.Line("writeContent(writer);");
         w.Close();
         w.Line();
 
         w.Line("/** Writes the value of the active case without the tag. */");
-        w.OpenInline($"public void writeContent(FormatWriter writer) throws {IOException}");
+        w.OpenInline($"public void writeContent({writerType} writer) throws {IOException}");
         w.OpenInline("switch (this.kind)");
         foreach (var variantCase in variant.Cases)
         {
@@ -1255,9 +1507,34 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
         w.Line($"    {Throw($"\"Unknown {name} tag \" + this.kind")}");
         w.Close();
         w.Close();
-        TypeMembers(variant, w);
+        if (variant.Cases.Any(c => c.Weight != null)) WeightMethod(variant, w);
+        if (!bit) TypeMembers(variant, w);
         w.Close();
         return Header(w.ToString());
+    }
+
+    /// <summary>The weight of the active case (see <see cref="VariantCase.Weight"/>): what the value counts for in an array with a total.</summary>
+    private void WeightMethod(VariantDef variant, CodeWriter w)
+    {
+        w.Line();
+        w.Line("/** What this value counts for in an array with a total. */");
+        // A case without a weight can't be put in the array (the simulator reports it as a data error, too).
+        w.OpenInline($"public long weight(){(variant.Cases.Any(c => c.Weight == null) ? " throws FormatDataException" : "")}");
+        w.OpenInline("switch (this.kind)");
+        foreach (var variantCase in variant.Cases)
+        {
+            w.Line($"case {CaseLabel(variant, variantCase)}:");
+            w.Indent();
+            w.Line(variantCase.Weight == null
+                ? $"{Throw(Literal($"Case {variantCase.Name} of {variant.Name} has no weight; add 'weight:' to it"))}"
+                : $"return {CaseWeight(variant, variantCase, $"this.{Member(variantCase.Name)}", (payload, field) => $"this.{Member(variantCase.Name)}.{MemberName(field.Name, payload.Name)}")};");
+            w.Outdent();
+        }
+
+        w.Line("default:");
+        w.Line($"    throw new IllegalStateException(\"Unknown {variant.Name} tag \" + this.kind);");
+        w.Close();
+        w.Close();
     }
 
     /// <summary>With <c>unsigned: widen</c>, warns that 64-bit unsigned values (which have no larger Java type) keep their bits in a long.</summary>
@@ -1271,6 +1548,8 @@ internal class JavaEmitter(FormatProject project, JavaOptions options) : CodeEmi
     private bool HasUnsigned64(TypeRef type) => type switch
     {
         PrimitiveRef primitive => primitive.Kind is PrimitiveKind.U64 or PrimitiveKind.VarUInt64,
+        BitIntRef or BitVarRef => IsUnsigned64(type),
+        BitRegionRef region => HasUnsigned64(region.Inner),
         ArrayRef array => HasUnsigned64(array.Element),
         MapRef map => HasUnsigned64(map.Key) || HasUnsigned64(map.Value),
         OptionalRef optional => HasUnsigned64(optional.Inner),

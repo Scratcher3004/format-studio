@@ -1,0 +1,33 @@
+# Paletted RLE streams (RleRuns). Golden vectors R1..R14 and D3, checked with an independent Python model of the Kotlin writer.
+suite: rle
+cases:
+  - {name: R1, type: "RleRegion(4, 0)", value: {"runs": {"nodes": [{"marker": 1, "count": 4, "index": 0}]}}, hex: "52"}
+  - {name: R2, type: "RleRegion(2, 1)", value: {"runs": {"nodes": [{"marker": 2, "index": 0}, {"marker": 2, "index": 1}]}}, hex: "96"}
+  - {name: R3, type: "RleRegion(1, 1)", value: {"runs": {"nodes": [{"marker": 2, "index": 1}]}}, hex: "B6"}
+  - {name: R4, type: "RleRegion(2, 1)", value: {"runs": {"nodes": [{"marker": 3, "index": 0}]}}, hex: "D6"}
+  - {name: R5, type: "RleRegion(16, 3)", value: {"runs": {"nodes": [{"marker": 1, "count": 4, "index": 0}, {"marker": 0, "count": 6, "indices": [1, 2, 3, 4, 0, 1]}, {"marker": 3, "index": 0}, {"marker": 2, "index": 2}, {"marker": 2, "index": 4}, {"marker": 3, "index": 3}]}}, hex: "50 0C 53 80 E2 54 DD"}
+  - {name: R6, type: "RleRegion(3, 2)", value: {"runs": {"nodes": [{"marker": 1, "count": 3, "index": 1}]}}, hex: "4D B4"}
+  - {name: R6b, type: "RleRegion(3, 1)", value: {"runs": {"nodes": [{"marker": 1, "count": 3, "index": 1}]}}, hex: "4F"}
+  - {name: R7, type: "RleRegion(4, 2)", value: {"runs": {"nodes": [{"marker": 0, "count": 4, "indices": [0, 1, 2, 3]}]}}, hex: "10 6E"}
+  - {name: R8, type: "RleRegion(8, 1)", value: {"runs": {"nodes": [{"marker": 1, "count": 8, "index": 1}]}}, hex: "60 76"}
+  - {name: R13, type: "RleRegion(4, 1)", value: {"runs": {"nodes": [{"marker": 2, "index": 0}, {"marker": 3, "index": 1}, {"marker": 2, "index": 0}]}}, hex: "9E 5A"}
+  - {name: R14, type: "RleRegion(7, 1)", value: {"runs": {"nodes": [{"marker": 1, "count": 3, "index": 0}, {"marker": 2, "index": 1}, {"marker": 1, "count": 3, "index": 0}]}}, hex: "4D 53 5A"}
+  - {name: D3-non-canonical, type: "RleRegion(5, 1)", value: {"runs": {"nodes": [{"marker": 0, "count": 1, "indices": [1]}, {"marker": 1, "count": 2, "index": 0}, {"marker": 0, "count": 2, "indices": [1, 0]}]}}, hex: "06 90 2A"}
+  - {name: sized-length-counts-the-padding, type: "RleSizedRegion(4, 0)", value: {"block": {"nodes": [{"marker": 1, "count": 4, "index": 0}]}}, hex: "01 52"}
+  - {name: sized-two-bytes, type: "RleSizedRegion(4, 2)", value: {"block": {"nodes": [{"marker": 0, "count": 4, "indices": [0, 1, 2, 3]}]}}, hex: "02 10 6E"}
+  - {name: D5-bytes-after-the-region, type: "RleRegion(1, 1)", hex: "B6 FF FF", expect: {"value": {"runs": {"nodes": [{"marker": 2, "index": 1}]}}, "consumed": 1}}
+  - {name: D4-padding-flipped, type: "RleRegion(1, 1)", hex: "B7", expect: {"error": "Invalid padding at bit 3", "fails": "decode"}}
+  - {name: D6-aligned-padding-byte-wrong, type: "RleRegion(3, 2)", hex: "4D 00", expect: {"error": "Invalid padding at bit 8", "fails": "decode"}}
+  - {name: overshoot-decode, type: "RleRegion(2, 1)", hex: "51", expect: {"error": "past the total 2", "fails": "decode"}}
+  - {name: overshoot-encode, type: "RleRegion(2, 1)", value: {"runs": {"nodes": [{"marker": 1, "count": 4, "index": 0}]}}, expect: {"error": "past the total 2", "fails": "encode"}}
+  - {name: undershoot-encode, type: "RleRegion(4, 1)", value: {"runs": {"nodes": [{"marker": 2, "index": 1}]}}, expect: {"error": "add up to 1, but the total is 4", "fails": "encode"}}
+  - {name: element-after-the-total-encode, type: "RleRegion(1, 1)", value: {"runs": {"nodes": [{"marker": 2, "index": 1}, {"marker": 2, "index": 0}]}}, expect: {"error": "total 1 is reached", "fails": "encode"}}
+  - {name: undershoot-decode-runs-out-of-bits, type: "RleRegion(4, 1)", hex: "B6", expect: {"error": "Needs", "fails": "decode"}}
+  - {name: truncated-in-a-node, type: "RleRegion(16, 3)", hex: "50 0C 53", expect: {"error": "Needs", "fails": "decode"}}
+  - {name: empty-data, type: "RleRegion(4, 0)", hex: "", expect: {"fails": "decode"}}
+  - {name: width-out-of-range-decode, type: "WidthRegion(65)", hex: "00 00 00 00 00 00 00 00 00 B4", expect: {"error": "Width 65 for uint is not in 0..64", "fails": "decode"}}
+  - {name: width-out-of-range-encode, type: "WidthRegion(65)", value: {"v": 1}, expect: {"error": "Width 65 for uint is not in 0..64", "fails": "encode"}}
+  - {name: width-64, type: "WidthRegion(64)", value: {"v": 1}, hex: "00 00 00 00 00 00 00 01 B4"}
+  - {name: width-0, type: "WidthRegion(0)", value: {"v": 0}, hex: "B4"}
+  - {name: u32-argument-above-int-max-decode, type: "RleRegion(4294967295, 3)", hex: "50 0C 53", expect: {"error": "Needs", "fails": "decode"}}
+  - {name: u8-argument-above-int-max-decode, type: "WidthRegion(4294967299)", hex: "16", expect: {"error": "doesn't fit u8", "fails": "decode"}}

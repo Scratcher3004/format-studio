@@ -90,6 +90,24 @@ public final class FormatWriter {
         writeU16BE(value);
     }
 
+    public void writeU24LE(int value) throws IOException {
+        for (int i = 0; i < 3; i++) scratch[i] = (byte) (value >>> (8 * i));
+        put(3);
+    }
+
+    public void writeU24BE(int value) throws IOException {
+        for (int i = 0; i < 3; i++) scratch[i] = (byte) (value >>> (16 - 8 * i));
+        put(3);
+    }
+
+    public void writeI24LE(int value) throws IOException {
+        writeU24LE(value);
+    }
+
+    public void writeI24BE(int value) throws IOException {
+        writeU24BE(value);
+    }
+
     public void writeI32LE(int value) throws IOException {
         for (int i = 0; i < 4; i++) scratch[i] = (byte) (value >>> (8 * i));
         put(4);
@@ -106,6 +124,24 @@ public final class FormatWriter {
 
     public void writeU32BE(long value) throws IOException {
         writeI32BE((int) value);
+    }
+
+    public void writeU40LE(long value) throws IOException {
+        for (int i = 0; i < 5; i++) scratch[i] = (byte) (value >>> (8 * i));
+        put(5);
+    }
+
+    public void writeU40BE(long value) throws IOException {
+        for (int i = 0; i < 5; i++) scratch[i] = (byte) (value >>> (32 - 8 * i));
+        put(5);
+    }
+
+    public void writeI40LE(long value) throws IOException {
+        writeU40LE(value);
+    }
+
+    public void writeI40BE(long value) throws IOException {
+        writeU40BE(value);
     }
 
     public void writeI64LE(long value) throws IOException {
@@ -235,6 +271,17 @@ public final class FormatWriter {
     /** Writes {@code count} bytes of {@code pattern} repeated: the fill of a sized region. */
     public void writeFill(byte[] pattern, int count) throws IOException {
         for (int i = 0; i < count; i++) writeU8(pattern[i % pattern.length] & 0xFF);
+    }
+
+    /**
+     * Writes the padding of an align field: {@code pattern} repeated up to the next multiple of {@code to}, counted from
+     * {@code start} (an earlier {@link #written()}). A {@code max} of 0 or more is the most bytes the content before the
+     * padding may take.
+     */
+    public void align(long start, int to, byte[] pattern, long max) throws IOException {
+        long content = written - start;
+        if (max >= 0 && content > max) throw new FormatDataException("The content is " + content + " bytes, but the region can have at most " + max);
+        writeFill(pattern, (int) ((to - content % to) % to));
     }
 
     /** The number of bytes {@link #writeString} writes for a string. */

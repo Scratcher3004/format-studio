@@ -199,6 +199,24 @@ public final class FormatReader {
         return (short) readU16BE();
     }
 
+    public int readU24LE() throws IOException {
+        byte[] b = fixed(3);
+        return (b[0] & 0xFF) | (b[1] & 0xFF) << 8 | (b[2] & 0xFF) << 16;
+    }
+
+    public int readU24BE() throws IOException {
+        byte[] b = fixed(3);
+        return (b[0] & 0xFF) << 16 | (b[1] & 0xFF) << 8 | (b[2] & 0xFF);
+    }
+
+    public int readI24LE() throws IOException {
+        return readU24LE() << 8 >> 8;
+    }
+
+    public int readI24BE() throws IOException {
+        return readU24BE() << 8 >> 8;
+    }
+
     public int readI32LE() throws IOException {
         byte[] b = fixed(4);
         return (b[0] & 0xFF) | (b[1] & 0xFF) << 8 | (b[2] & 0xFF) << 16 | (b[3] & 0xFF) << 24;
@@ -215,6 +233,28 @@ public final class FormatReader {
 
     public long readU32BE() throws IOException {
         return readI32BE() & 0xFFFFFFFFL;
+    }
+
+    public long readU40LE() throws IOException {
+        byte[] b = fixed(5);
+        long value = 0;
+        for (int i = 4; i >= 0; i--) value = value << 8 | (b[i] & 0xFF);
+        return value;
+    }
+
+    public long readU40BE() throws IOException {
+        byte[] b = fixed(5);
+        long value = 0;
+        for (int i = 0; i < 5; i++) value = value << 8 | (b[i] & 0xFF);
+        return value;
+    }
+
+    public long readI40LE() throws IOException {
+        return readU40LE() << 24 >> 24;
+    }
+
+    public long readI40BE() throws IOException {
+        return readU40BE() << 24 >> 24;
     }
 
     public long readI64LE() throws IOException {
@@ -459,6 +499,24 @@ public final class FormatReader {
         for (int i = 0; i < fill.length; i++) {
             if (fill[i] != pattern[i % pattern.length]) {
                 throw new FormatDataException(String.format("Byte 0x%02x at offset %d of the region is not its fill", fill[i] & 0xFF, offset + i));
+            }
+        }
+    }
+
+    /**
+     * Reads the padding of an align field: the bytes up to the next multiple of {@code to}, counted from {@code start} (an
+     * earlier {@link #position()}). With {@code strict}, bytes that don't repeat {@code pattern} are rejected. A {@code max}
+     * of 0 or more is the most bytes the content before the padding may take.
+     */
+    public void align(long start, int to, byte[] pattern, boolean strict, long max) throws IOException {
+        long content = position - start;
+        if (max >= 0 && content > max) throw new FormatDataException("The content is " + content + " bytes, but the region can have at most " + max);
+        long offset = position;
+        byte[] padding = take((int) ((to - content % to) % to));
+        if (!strict) return;
+        for (int i = 0; i < padding.length; i++) {
+            if (padding[i] != pattern[i % pattern.length]) {
+                throw new FormatDataException(String.format("Byte 0x%02x at offset %d of the region is not its fill", padding[i] & 0xFF, offset + i));
             }
         }
     }

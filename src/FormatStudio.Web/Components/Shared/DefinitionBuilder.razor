@@ -66,6 +66,12 @@
                 Add parameter
             </MudButton>
         }
+        @if (!structDef.IsPacket)
+        {
+            <MudTextField T="string" Value="structDef.Weight" ValueChanged="v => Set(() => structDef.Weight = Blank(v))" Label="Weight"
+                          Placeholder="count" HelperText="What an element counts for in a list with a total: an expression over the struct's fields"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono mb-3" Style="max-width: 420px" />
+        }
         <MudText Typo="Typo.subtitle2" Class="mb-1">Fields (@structDef.Fields.Count)</MudText>
         @for (var i = 0; i < structDef.Fields.Count; i++)
         {
@@ -143,6 +149,8 @@
                                   OnAdornmentClick="() => Set(() => variantCase.TagBase = NumberBases.Next(variantCase.TagBase))" />
                     <MudSwitch T="bool" Value="variantCase.Type != null" ValueChanged="d => Set(() => variantCase.Type = d ? new PrimitiveRef(PrimitiveKind.VarInt32) : null)"
                                Label="Has data" Color="Color.Primary" Class="mt-1" />
+                    <MudTextField T="string" Value="variantCase.Weight" ValueChanged="v => Set(() => variantCase.Weight = Blank(v))" Label="Weight"
+                                  Placeholder="count" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mono" Style="max-width: 160px" />
                     <MudTextField T="string" Value="variantCase.Doc" ValueChanged="v => Set(() => variantCase.Doc = Blank(v))" Label="Documentation"
                                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="grow" />
                     <RowButtons Index="index" Count="variant.Cases.Count" Moved="d => Set(() => Move(variant.Cases, index, d))"
@@ -175,7 +183,7 @@
             </MudText>
         </div>
         <MudSimpleTable Dense="true" Class="builder-table">
-            <thead><tr><th>Name</th><th>Bits</th><th>Signed</th><th>Read as</th><th>Documentation</th><th></th></tr></thead>
+            <thead><tr><th>Name</th><th>Bits</th><th>Signed</th><th>Read as</th><th>Title</th><th>Documentation</th><th></th></tr></thead>
             <tbody>
                 @for (var i = 0; i < bitfield.Members.Count; i++)
                 {
@@ -188,6 +196,7 @@
                         <td><MudCheckBox T="bool" Value="member.Signed" ValueChanged="s => Set(() => member.Signed = s)" Size="Size.Small" /></td>
                         <td><MudAutocomplete T="string" Value="member.Type" ValueChanged="t => Set(() => member.Type = Blank(t))" SearchFunc="SearchBitType"
                                              CoerceValue="true" Placeholder="number" Margin="Margin.Dense" Dense="true" /></td>
+                        <td><MudTextField T="string" Value="member.Title" ValueChanged="v => Set(() => member.Title = Blank(v))" Margin="Margin.Dense" /></td>
                         <td><MudTextField T="string" Value="member.Doc" ValueChanged="v => Set(() => member.Doc = Blank(v))" Margin="Margin.Dense" /></td>
                         <td><RowButtons Index="index" Count="bitfield.Members.Count" Moved="d => Set(() => Move(bitfield.Members, index, d))"
                                         Removed="() => Set(() => bitfield.Members.RemoveAt(index))" /></td>
@@ -304,6 +313,8 @@
             Const = field.Const?.DeepClone(),
             ConstBase = field.ConstBase,
             Computed = field.Computed,
+            Verify = field.Verify,
+            Virtual = field.Virtual,
             Default = field.Default?.DeepClone(),
             DefaultBase = field.DefaultBase,
             Min = field.Min,

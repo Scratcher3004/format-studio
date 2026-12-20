@@ -1,0 +1,8 @@
+struct: RleSizedRegion
+params: {cells: u32, width: u8}
+doc: The RLE stream as MCCS stores it in a section, after a length that counts the padding byte.
+fields:
+  - name: block
+    type:
+      sized: {bits: "RleRuns(cells, width)", fill: 0xb4, always: true, check: strict}
+      length: varint32

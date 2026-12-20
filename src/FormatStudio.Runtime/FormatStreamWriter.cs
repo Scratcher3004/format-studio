@@ -40,14 +40,30 @@ public sealed class FormatStreamWriter(Stream stream)
 
     public void WriteI8(sbyte value) => WriteU8((byte)value);
 
+    /// <summary>Writes the low <paramref name="size"/> bytes of <paramref name="bits"/>, which hold a 24 or 40 bit integer.</summary>
+    private void WriteOdd(int size, bool big, ulong bits)
+    {
+        var span = Get(size);
+        for (var i = 0; i < size; i++) span[big ? size - 1 - i : i] = (byte)(bits >> (8 * i));
+        Put(size);
+    }
+
     public void WriteU16LE(ushort value) { BinaryPrimitives.WriteUInt16LittleEndian(Get(2), value); Put(2); }
     public void WriteU16BE(ushort value) { BinaryPrimitives.WriteUInt16BigEndian(Get(2), value); Put(2); }
     public void WriteI16LE(short value) { BinaryPrimitives.WriteInt16LittleEndian(Get(2), value); Put(2); }
     public void WriteI16BE(short value) { BinaryPrimitives.WriteInt16BigEndian(Get(2), value); Put(2); }
+    public void WriteU24LE(uint value) { WriteOdd(3, false, value); }
+    public void WriteU24BE(uint value) { WriteOdd(3, true, value); }
+    public void WriteI24LE(int value) { WriteOdd(3, false, unchecked((uint)value)); }
+    public void WriteI24BE(int value) { WriteOdd(3, true, unchecked((uint)value)); }
     public void WriteU32LE(uint value) { BinaryPrimitives.WriteUInt32LittleEndian(Get(4), value); Put(4); }
     public void WriteU32BE(uint value) { BinaryPrimitives.WriteUInt32BigEndian(Get(4), value); Put(4); }
     public void WriteI32LE(int value) { BinaryPrimitives.WriteInt32LittleEndian(Get(4), value); Put(4); }
     public void WriteI32BE(int value) { BinaryPrimitives.WriteInt32BigEndian(Get(4), value); Put(4); }
+    public void WriteU40LE(ulong value) { WriteOdd(5, false, value); }
+    public void WriteU40BE(ulong value) { WriteOdd(5, true, value); }
+    public void WriteI40LE(long value) { WriteOdd(5, false, unchecked((ulong)value)); }
+    public void WriteI40BE(long value) { WriteOdd(5, true, unchecked((ulong)value)); }
     public void WriteU64LE(ulong value) { BinaryPrimitives.WriteUInt64LittleEndian(Get(8), value); Put(8); }
     public void WriteU64BE(ulong value) { BinaryPrimitives.WriteUInt64BigEndian(Get(8), value); Put(8); }
     public void WriteI64LE(long value) { BinaryPrimitives.WriteInt64LittleEndian(Get(8), value); Put(8); }
@@ -132,6 +148,18 @@ public sealed class FormatStreamWriter(Stream stream)
     public void WriteFill(ReadOnlySpan<byte> pattern, int count)
     {
         for (var i = 0; i < count; i++) WriteU8(pattern[i % pattern.Length]);
+    }
+
+    /// <summary>
+    /// Writes the padding of an align field: <paramref name="fill"/> repeated up to the next multiple of <paramref name="to"/>,
+    /// counted from <paramref name="start"/> (an earlier <see cref="Written"/>). A <paramref name="max"/> of 0 or more is the
+    /// most bytes the content before the padding may take.
+    /// </summary>
+    public void Align(long start, int to, ReadOnlySpan<byte> fill, long max)
+    {
+        var content = Written - start;
+        if (max >= 0 && content > max) throw new FormatDataException($"The content is {content} bytes, but the region can have at most {max}");
+        WriteFill(fill, (int)((to - content % to) % to));
     }
 
     public void WriteUtf8Zero(string value)

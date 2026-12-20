@@ -61,6 +61,7 @@ public sealed class MemoryLayouts(FormatProject project)
         for (var i = 0; i < definition.Fields.Count; i++)
         {
             var field = definition.Fields[i];
+            if (field.Type is AlignRef) throw Unsupported(field, "is an align field; a memory layout has no padding of its own, declare it as a field (e.g. u8[4])");
             if (field.If != null) throw Unsupported(field, "is conditional ('if'), but every field of a memory layout is always there");
             if (field.Computed != null) throw Unsupported(field, "is computed; memory layouts only hold stored and const values");
 
@@ -117,6 +118,8 @@ public sealed class MemoryLayouts(FormatProject project)
 
     private ScalarType Scalar(PrimitiveRef primitive, EnumDef? enumDef, FieldDef field)
     {
+        if (primitive.Kind is PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.U40 or PrimitiveKind.I40)
+            throw Unsupported(field, $"has the type {primitive}: an odd-width integer has no aligned memory layout");
         if (Primitives.IsVariable(primitive.Kind) || primitive.Kind == PrimitiveKind.Uuid)
             throw Unsupported(field, enumDef != null
                 ? $"holds {enumDef.Name} as {primitive}: give it a fixed width integer type (type or as)"

@@ -5,6 +5,10 @@
 @switch (Definition)
 {
     case StructDef structDef:
+        @if (structDef.Weight != null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-2">Weight in a list with a total: <span class="mono">@structDef.Weight</span></MudText>
+        }
         <MudSimpleTable Dense="true" Hover="true">
             <thead><tr><th>Field</th><th>Type</th><th>Condition / value</th><th>Description</th></tr></thead>
             <tbody>
@@ -35,7 +39,7 @@
     case VariantDef variant:
         <MudText Typo="Typo.body2" Class="mb-2">Tag: @if (variant.Tag != null) { @TypeLinks(variant.Tag) } else { <span>stored outside, given by the field using this variant</span> }</MudText>
         <MudSimpleTable Dense="true" Hover="true">
-            <thead><tr><th>Case</th><th>Tag</th><th>Type</th><th>Description</th></tr></thead>
+            <thead><tr><th>Case</th><th>Tag</th><th>Type</th><th>Weight</th><th>Description</th></tr></thead>
             <tbody>
                 @foreach (var variantCase in variant.Cases)
                 {
@@ -43,6 +47,7 @@
                         <td class="mono">@variantCase.Name</td>
                         <td class="mono">@(variantCase.TagMember ?? variantCase.TagValue?.ToString())</td>
                         <td class="mono">@if (variantCase.Type != null) { @TypeLinks(variantCase.Type) } else { <span>-</span> }</td>
+                        <td class="mono">@variantCase.Weight</td>
                         <td style="white-space: pre-wrap">@variantCase.Doc</td>
                     </tr>
                 }
@@ -55,11 +60,17 @@
     case BitfieldDef bitfield:
         <MudText Typo="Typo.body2" Class="mb-2">Packed into @bitfield.Base, @(bitfield.LsbFirst ? "first member in the lowest bits" : "first member in the highest bits")</MudText>
         <MudSimpleTable Dense="true">
-            <thead><tr><th>Member</th><th>Bits</th><th>Shift</th><th>Type</th></tr></thead>
+            <thead><tr><th>Member</th><th>Bits</th><th>Shift</th><th>Type</th><th>Description</th></tr></thead>
             <tbody>
                 @foreach (var (member, shift) in Bitfields.Layout(bitfield))
                 {
-                    <tr><td class="mono">@member.Name</td><td>@member.Bits</td><td>@shift</td><td class="mono">@(member.Type ?? (member.Signed ? "signed" : "unsigned"))</td></tr>
+                    <tr>
+                        <td class="mono">@member.Name @if (member.Title != null) { <div class="mud-text-secondary">@member.Title</div> }</td>
+                        <td>@member.Bits</td>
+                        <td>@shift</td>
+                        <td class="mono">@(member.Type ?? (member.Signed ? "signed" : "unsigned"))</td>
+                        <td style="white-space: pre-wrap">@member.Doc</td>
+                    </tr>
                 }
             </tbody>
         </MudSimpleTable>
@@ -74,7 +85,7 @@
         var parts = new List<string>();
         if (field.If != null) parts.Add($"if {field.If}");
         if (field.Const != null) parts.Add($"= {field.Const.ToJsonString()}");
-        if (field.Computed != null) parts.Add($"= {field.Computed}");
+        if (field.Computed != null) parts.Add($"= {field.Computed}" + (field.Verify is { } verify ? $" (verify {TypeExpressions.CheckName(verify)})" : "") + (field.Virtual ? " (virtual)" : ""));
         if (field.Min != null || field.Max != null) parts.Add($"[{field.Min}, {field.Max}]");
         if (field.MaxLength != null) parts.Add($"maxLength {field.MaxLength}");
         if (field.MaxItems != null) parts.Add($"maxItems {field.MaxItems}");
@@ -123,6 +134,7 @@
         MapRef map => Names(map.Key).Concat(Names(map.Value)),
         OptionalRef optional => Names(optional.Inner),
         SizedRef sized => Names(sized.Inner),
+        BitRegionRef region => Names(region.Inner),
         NativeRef native => native.Types.OfType<TypeRef>().SelectMany(Names),
         _ => [],
     };

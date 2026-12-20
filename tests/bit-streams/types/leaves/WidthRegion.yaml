@@ -1,0 +1,5 @@
+struct: WidthRegion
+params: {width: u8}
+doc: A bit integer whose width is an argument.
+fields:
+  - {name: v, type: {bits: {uint: width}, fill: 0xb4, always: true, check: strict}}

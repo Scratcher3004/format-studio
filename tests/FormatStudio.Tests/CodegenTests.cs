@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.Docs;
 using FormatStudio.Codegen.Memory;
 using FormatStudio.Model;
 using FormatStudio.Projects;
@@ -492,6 +493,114 @@ public class CodegenTests
         AssertMatchesSimulator(KitchenSink(), generator, 30);
     }
 
+    /// <summary><c>min</c>, <c>max</c> and <c>bitlen</c> in a length, a condition and computed fields, with integers of several widths.</summary>
+    private static FormatProject ExpressionFunctions() => Project("name: p\ndefaults:\n  endian: little\n  length: varuint32\nsources: [types/*.yaml]\n",
+        ("Funcs.yaml", "struct: Funcs\nfields:\n  - n: u8\n  - m: i16\n  - small: i8\n  - big: u64\n  - flag: bool\n" +
+                       "  - {name: items, type: \"u8[min(n, 4)]\"}\n" +
+                       "  - {name: text, type: {string: utf8, length: \"max(bitlen(n), 1)\"}}\n" +
+                       "  - {name: extra, type: u16, if: \"bitlen(m & 255) > 4 && min(n, 10) < max(n, 5)\"}\n" +
+                       "  - {name: other, type: u8, if: \"max(small, -3, 0) == 0 || !flag\"}\n" +
+                       "  - {name: width, type: u8, computed: \"bitlen(max(m, 0)) + bitlen(n)\"}\n" +
+                       "  - {name: ceilLog, type: u8, computed: \"bitlen(max(n, 1) - 1)\"}\n" +
+                       "  - {name: capped, type: u8, computed: \"min(len(items), 255, n)\"}\n" +
+                       "  - {name: floor, type: i16, computed: \"max(m, small, -1000)\"}\n" +
+                       "  - {name: bigBits, type: u8, computed: \"bitlen(big)\"}\n" +
+                       "  - {name: shifted, type: i64, computed: \"max(1, 2, 3) << bitlen(n)\"}\n" +
+                       "  - {name: flagBits, type: u8, computed: \"bitlen(flag) + min(flag, 7) + bitlen(len(text))\"}\n" +
+                       "  - {name: ratio, type: f64, computed: \"min(n, 2.5) + max(0.5, small)\"}\n"));
+
+    [Theory]
+    [MemberData(nameof(Generators))]
+    public void ExpressionFunctionsMatchTheSimulator(string generator)
+    {
+        AssertMatchesSimulator(ExpressionFunctions(), generator, 80);
+    }
+
+    [Theory]
+    [MemberData(nameof(JavaVariants))]
+    public void ExpressionFunctionsFollowTheJavaOptions(string unsigned, string collections)
+    {
+        AssertMatchesSimulator(ExpressionFunctions(), "java-stream", 30, JavaOptions(unsigned, collections));
+    }
+
+    [Fact]
+    public void ExpressionFunctionsAreTranslatedToRuntimeCalls()
+    {
+        var project = ExpressionFunctions();
+        var java = CodeGeneration.Generate(project, Target("java-stream")).FileOf("Funcs")!.Content;
+        Assert.Contains("Long.numberOfLeadingZeros(", java);
+        var csharp = CodeGeneration.Generate(project, Target("csharp")).FileOf("Funcs")!.Content;
+        Assert.Contains("global::System.Numerics.BitOperations.LeadingZeroCount(", csharp);
+    }
+
+    /// <summary>The 24 and 40 bit integers in every place an integer can go (the C generator doesn't implement them yet, see <see cref="CGeneratorTests"/>).</summary>
+    private static FormatProject OddWidthIntegers() => Project("name: p\ndefaults:\n  endian: little\n  length: varuint32\nsources: [types/*.yaml]\n",
+        ("Id.yaml", "enum: Id\ntype: u24\nvalues:\n  low: 1\n  high: 16777215\n"),
+        ("Open.yaml", "enum: Open\ntype: i40be\nallowUnknown: true\nvalues:\n  none: 0\n  back: -1\n  big: 549755813887\n"),
+        ("Tiny.yaml", "enum: Tiny\ntype: u8\nvalues:\n  a: 1\n  b: 2\n"),
+        ("Wide.yaml", "bitfield: Wide\ntype: u40be\nfields:\n  - {name: top, bits: 8}\n  - {name: middle, bits: 24, signed: true}\n  - {name: low, bits: 8}\n"),
+        ("Signed.yaml", "bitfield: Signed\ntype: i24\nfields:\n  - {name: flag, bits: 1, type: bool}\n  - {name: rest, bits: 23}\n"),
+        ("Shape.yaml", "variant: Shape\ntag: u24be\ncases:\n  - {name: none, tag: 0}\n  - {name: big, tag: 70000, type: i40}\n  - {name: small, tag: 3, type: u24}\n"),
+        ("Odd.yaml", "struct: Odd\nfields:\n  - a: u24\n  - b: i24\n  - c: u40\n  - d: i40\n  - e: u24be\n  - f: i24be\n  - g: u40be\n  - h: i40be\n" +
+                     "  - id: Id\n  - open: Open\n  - {name: wide, type: {type: Tiny, as: u24be}}\n  - {name: narrow, type: {type: Id, as: u40le}}\n" +
+                     "  - packed: Wide\n  - signed: Signed\n  - shape: Shape\n  - {name: text, type: {string: utf8, length: u24}}\n" +
+                     "  - {name: items, type: \"i24[i40be]\"}\n  - {name: pos, type: {fixed: i40, fraction: 8}}\n  - {name: pair, type: \"u40[2]\"}\n" +
+                     "  - {name: map, type: {map: {key: u24, value: i40}, length: u24be}}\n  - maybe: i24?\n" +
+                     "  - {name: limited, type: u24, min: 5, max: 100000}\n  - {name: limitedSigned, type: i40, min: -5000000000, max: 5000000000}\n" +
+                     "  - {name: magic, type: u24, const: 0xABCDEF}\n  - {name: negative, type: i40, const: -7}\n" +
+                     "  - {name: count, type: u24, computed: \"len(items)\"}\n  - {name: low, type: u24, computed: \"a & 65535\"}\n" +
+                     "  - {name: extra, type: u24, if: \"a > 100000\"}\n  - {name: sized, type: {sized: u24, length: u24}}\n"));
+
+    [Theory]
+    [MemberData(nameof(Generators))]
+    public void OddWidthIntegersMatchTheSimulator(string generator)
+    {
+        AssertMatchesSimulator(OddWidthIntegers(), generator, 60);
+    }
+
+    [Theory]
+    [MemberData(nameof(JavaVariants))]
+    public void OddWidthIntegersFollowTheJavaOptions(string unsigned, string collections)
+    {
+        AssertMatchesSimulator(OddWidthIntegers(), "java-stream", 30, JavaOptions(unsigned, collections));
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("array")]
+    public void OddWidthIntegersFollowTheCheckedJavaOption(string collections)
+    {
+        AssertMatchesSimulator(OddWidthIntegers(), "java-stream", 30, JavaOptions("checked", collections));
+    }
+
+    [Fact]
+    public void OddWidthIntegersWorkInJavaRecords()
+    {
+        AssertMatchesSimulator(OddWidthIntegers(), "java-stream", 30, new JsonObject { ["records"] = true });
+        AssertMatchesSimulator(OddWidthIntegers(), "java-stream", 30, new JsonObject { ["records"] = true, ["unsigned"] = "signed", ["collections"] = "array" });
+    }
+
+    [Fact]
+    public void OddWidthIntegersGetTheTypesOfTheirSize()
+    {
+        var project = OddWidthIntegers();
+        var java = CodeGeneration.Generate(project, Target("java-stream", JavaOptions("widen", "list"))).FileOf("Odd")!.Content;
+        Assert.Contains("public int a;", java);
+        Assert.Contains("public int b;", java);
+        Assert.Contains("public long c;", java);
+        Assert.Contains("public long d;", java);
+        Assert.Contains("reader.readU24LE()", java);
+        Assert.Contains("reader.readI40BE()", java);
+        Assert.Contains("writer.writeU40BE(", java);
+        var signed = CodeGeneration.Generate(project, Target("java-stream", JavaOptions("signed", "list"))).FileOf("Odd")!.Content;
+        Assert.Contains("public int a;", signed);
+        Assert.Contains("public long c;", signed);
+        var csharp = CodeGeneration.Generate(project, Target("csharp")).FileOf("Odd")!.Content;
+        Assert.Contains("reader.ReadU24LE()", csharp);
+        Assert.Contains("reader.ReadI40BE()", csharp);
+        Assert.Contains("writer.WriteI24LE(", csharp);
+    }
+
     [Theory]
     [MemberData(nameof(JavaVariants))]
     public void JavaOptionsMatchTheSimulator(string unsigned, string collections)
@@ -795,8 +904,8 @@ public class CodegenTests
     public void GeneratedFilesKnowTheirType()
     {
         var project = FormatProject.Load(TestPaths.JavaSample);
-        // The memory generators only take fixed layouts, which this sample isn't (see MemoryGeneratorTests).
-        foreach (var generator in CodeGenerators.BuiltIn.All.Where(g => g is not (JavaMemoryGenerator or GlslGenerator)))
+        // The memory generators only take fixed layouts, which this sample isn't (see MemoryGeneratorTests); the documents of markdown are not per type.
+        foreach (var generator in CodeGenerators.BuiltIn.All.Where(g => g is not (JavaMemoryGenerator or GlslGenerator or MarkdownGenerator)))
         {
             var output = CodeGeneration.Generate(project, CodeGeneration.DefaultTarget(generator));
             Assert.NotNull(output.FileOf("Slot"));

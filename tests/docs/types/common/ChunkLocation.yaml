@@ -1,0 +1,7 @@
+bitfield: ChunkLocation
+doc: >
+  8 bytes, one big endian u64. The top 40 bits are the block address, the low 24 bits the size in blocks minus 1.
+type: u64
+fields:
+  - {name: block, bits: 40, doc: "Block address of the chunk data. 0 means no chunk."}
+  - {name: sizeMinus1, bits: 24, doc: "Size in 512 byte blocks, minus 1."}

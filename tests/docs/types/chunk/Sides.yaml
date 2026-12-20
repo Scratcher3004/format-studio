@@ -1,0 +1,7 @@
+bitfield: Sides
+doc: Which sides of a block are open, and how it is rotated.
+type: u16
+fields:
+  - {name: open, bits: 1, type: bool}
+  - {name: rotation, bits: 3, type: Rotation, doc: "Quarter turns."}
+  - {name: offset, bits: 5, signed: true}

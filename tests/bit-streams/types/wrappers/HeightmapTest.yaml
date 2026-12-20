@@ -1,0 +1,4 @@
+struct: HeightmapTest
+doc: Test-only wrapper around the heightmap region.
+fields:
+  - {name: heightmap, type: HeightmapStream}

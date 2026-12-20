@@ -1,0 +1,4 @@
+struct: RleSingleEntryTest
+doc: "Test-only wrapper, indices of no bits at all (a palette of one entry written as RLE)."
+fields:
+  - {name: runs, type: {bits: "RleRuns(64, 0)", fill: 0xb4, always: true, check: strict}}

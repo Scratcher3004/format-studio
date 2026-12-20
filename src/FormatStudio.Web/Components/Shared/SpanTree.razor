@@ -13,6 +13,11 @@
 
     protected override void OnParametersSet() => _rows = 0;
 
+    /// <summary>The offset and length in bytes; for a value inside a bit region the byte and bit it starts at and its number of bits.</summary>
+    private static string Range(SpanNode node) => node.BitOffset is { } bit
+        ? $"{(bit >> 3):x}.{bit & 7}+{node.BitLength}b"
+        : $"{node.Offset:x}+{node.Length}";
+
     private RenderFragment Row(SpanNode node, int depth) => __builder =>
     {
         if (_rows++ > MaxRows) return;
@@ -21,7 +26,7 @@
              style="@($"padding-left: {depth * 14 + 4}px")" @onclick="() => SelectedChanged.InvokeAsync(node)">
             <span class="span-name">@node.Name</span>
             <span class="span-type">@node.Type</span>
-            <span class="span-range">@node.Offset.ToString("x")+@node.Length</span>
+            <span class="span-range">@Range(node)</span>
             <span class="span-value">@node.Display</span>
             @if (node.Error != null)
             {

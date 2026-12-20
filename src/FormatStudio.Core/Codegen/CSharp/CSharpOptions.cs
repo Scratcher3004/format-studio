@@ -22,6 +22,10 @@ public sealed class CSharpOptions
     public string RuntimeNamespace { get; set; } = "FormatStudio.Runtime";
     public string ReaderType { get; set; } = "FormatReader";
     public string WriterType { get; set; } = "FormatWriter";
+    /// <summary>The reader of the bits of a bit region (made over the reader).</summary>
+    public string BitReaderType { get; set; } = "FormatBitReader";
+    /// <summary>The writer of the bits of a bit region (made over the writer).</summary>
+    public string BitWriterType { get; set; } = "FormatBitWriter";
     public string SerializableInterface { get; set; } = "IFormatSerializable";
     public string PacketInterface { get; set; } = "IFormatPacket";
     public string VisitorInterface { get; set; } = "IFormatPacketVisitor";
@@ -54,6 +58,10 @@ public sealed class CSharpOptions
                 stream ? "Reader class over a Stream." : "ref struct reader over a ReadOnlySpan<byte>.", true),
             CodegenOption.Text("writer", "Writer type", stream ? "FormatStreamWriter" : "FormatWriter",
                 stream ? "Writer class over a Stream." : "ref struct writer over an IBufferWriter<byte>.", true),
+            CodegenOption.Text("bitReader", "Bit reader type", stream ? "FormatStreamBitReader" : "FormatBitReader",
+                stream ? "Reader class of the bits of a bit region, over the reader." : "ref struct reader of the bits of a bit region, over the reader.", true),
+            CodegenOption.Text("bitWriter", "Bit writer type", stream ? "FormatStreamBitWriter" : "FormatBitWriter",
+                stream ? "Writer class of the bits of a bit region, over the writer." : "ref struct writer of the bits of a bit region, over the writer.", true),
             CodegenOption.Text("serializableInterface", "Serializable interface", stream ? "IFormatStreamSerializable" : "IFormatSerializable",
                 "Implemented by every generated type: static abstract Read, Write.", true),
             CodegenOption.Text("packetInterface", "Packet interface", stream ? "IFormatStreamPacket" : "IFormatPacket",
@@ -82,6 +90,8 @@ public sealed class CSharpOptions
             RuntimeNamespace = read.Text("runtimeNamespace"),
             ReaderType = read.Text("reader"),
             WriterType = read.Text("writer"),
+            BitReaderType = read.Text("bitReader"),
+            BitWriterType = read.Text("bitWriter"),
             SerializableInterface = read.Text("serializableInterface"),
             PacketInterface = read.Text("packetInterface"),
             VisitorInterface = read.Text("visitorInterface"),

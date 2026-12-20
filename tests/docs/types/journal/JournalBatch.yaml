@@ -1,0 +1,7 @@
+struct: JournalBatch
+doc: >
+  The body of a batch entry. The CRC covers exactly the 36 * count bytes of the records after it, not the header.
+fields:
+  - {name: count, type: i32, min: 1, max: 113, computed: "len(records)"}
+  - {name: crc, type: u32, computed: "crc32(records)", verify: strict, doc: "The Kotlin code keeps it as a signed int, with the same four bytes."}
+  - {name: records, type: "JournalRecord[count]"}

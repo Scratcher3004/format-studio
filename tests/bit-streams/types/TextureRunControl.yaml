@@ -1,0 +1,6 @@
+bitfield: TextureRunControl
+type: u8
+fields:
+  - {name: data, bits: 1, type: bool}
+  - {name: extended, bits: 1, type: bool}
+  - {name: low, bits: 6}

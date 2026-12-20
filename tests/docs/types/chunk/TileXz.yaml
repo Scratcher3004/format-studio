@@ -1,0 +1,6 @@
+bitfield: TileXz
+doc: The position of a tile entity in its chunk section, 4 bits each.
+type: u8
+fields:
+  - {name: z, bits: 4}
+  - {name: x, bits: 4}

@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\FormatStudio.Cli\FormatStudio.Cli.csproj" />
     <ProjectReference Include="..\..\src\FormatStudio.Core\FormatStudio.Core.csproj" />
     <ProjectReference Include="..\..\src\FormatStudio.Minecraft\FormatStudio.Minecraft.csproj" />
     <ProjectReference Include="..\..\src\FormatStudio.Importers.Mojang\FormatStudio.Importers.Mojang.csproj" />

@@ -27,6 +27,7 @@ public class TargetRunnerTests
         else File.WriteAllText(Path.Combine(directory, "packets", "C.yaml"), "packet: C\nid: 1\nfields:\n  - c: u8\n");
         File.WriteAllText(Path.Combine(directory, "types", "Point.yaml"), "struct: Point\nfields:\n  - x: u8\n  - y: u8\n");
         File.WriteAllText(Path.Combine(directory, "types", "Var.yaml"), "struct: Var\nfields:\n  - v: varint32\n");
+        File.WriteAllText(Path.Combine(directory, "types", "Counted.yaml"), "struct: Counted\nparams: {n: u8}\nfields:\n  - items: \"u8[n]\"\n");
         File.WriteAllText(Path.Combine(directory, "packets", "A.yaml"), $"packet: A\nid: 1\n{(protocols ? "groups: [x]\n" : "")}fields:\n  - a: u8\n");
         File.WriteAllText(Path.Combine(directory, "packets", "B.yaml"), $"packet: B\nid: 2\n{(protocols ? "groups: [x]\n" : "")}fields:\n  - b: u8\n");
         File.WriteAllText(Path.Combine(directory, "tests", "tests.yaml"), tests);
@@ -60,6 +61,7 @@ public class TargetRunnerTests
             - {name: fuzz-point, type: Point, fuzz: true}
             - {name: long-varint, type: Var, hex: 8000}
             - {name: array, type: "Point[]", hex: 01 0102}
+            - {name: arguments, type: Counted(1), hex: 07}
             - {name: encode, type: Point, value: {x: 300, y: 1}, expect: {fails: encode}}
             - {name: not-here, type: Point, hex: 01 02, skip-targets: {csharp: no reason, csharp-stream: false, java-stream: Java says no}}
             """);
@@ -78,6 +80,9 @@ public class TargetRunnerTests
         Assert.Equal(0, varint.Offset);
 
         Assert.Equal("skipped: Point[] has no generated Read of its own (structs, bitfields and variants with a tag have)", results["array"].Summary);
+        // The Java harness reads structs with parameters by reflection and the C# harness with literal arguments; C only reads types without them.
+        if (generator != "c") Assert.True(results["arguments"].Passed, results["arguments"].Summary);
+        else Assert.StartsWith("skipped: Counted has parameters", results["arguments"].Summary);
         Assert.True(results["encode"].Skipped);
         Assert.Equal(generator switch
         {

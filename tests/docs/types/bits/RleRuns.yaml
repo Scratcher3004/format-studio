@@ -1,0 +1,5 @@
+struct: RleRuns
+params: {cells: u32, width: u8}
+doc: Bit-domain list of nodes that cover the cells. Used inside bit regions.
+fields:
+  - {name: nodes, type: {array: "RleNode(width)", total: cells}}

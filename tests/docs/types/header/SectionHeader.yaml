@@ -1,0 +1,13 @@
+struct: SectionHeader
+doc: The first block (512 bytes) of a section file. The chunk table follows at byte 512.
+fields:
+  - {name: magic, type: i32, const: 0x4d434353}
+  - {name: headerVersion, type: i32, min: 1, max: 3}
+  - {name: oldestVersion, type: i32, min: 1}
+  - {name: mcVersion, type: FixedString7, doc: "Read, but not used by the loader."}
+  - {name: reserved, type: "bytes[12]", doc: "Offsets 20 to 31."}
+  - {name: journalBlock, type: BlockAddress, doc: "Offset 32. Only read from version 3 on."}
+  - {name: swapTableBlock, type: BlockAddress, doc: "Offset 37. 0 without swap tables."}
+  - {name: swapStateBlock, type: BlockAddress, doc: "Offset 42. 0 without swap tables."}
+  - {name: features, type: SectionFeatures, doc: "Offset 47."}
+  - {name: padding, type: {align: 512, max: 512, check: ignore}, doc: "Reserved bytes up to the end of the block; not read."}

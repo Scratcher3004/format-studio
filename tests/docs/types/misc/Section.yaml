@@ -1,0 +1,14 @@
+struct: Section
+params: {cells: u32, compressed: bool}
+doc: "A trimmed section: a palette and a paletted RLE stream after the number of bytes it takes up."
+fields:
+  - {name: localPaletteSize, type: varint32, min: 1, doc: "The number of block states of the section."}
+  - {name: localPalette, type: "varint32[localPaletteSize]", doc: Indices in the chunk's block palette.}
+  - name: blockData
+    if: "localPaletteSize != 1"
+    doc: The index has the number of bits that the palette size needs (see compressed).
+    type:
+      sized: {bits: "RleRuns(cells, bitlen(localPaletteSize - 1) + ((compressed && bitlen(localPaletteSize - 1) % 2 == 1) ? 1 : 0))", fill: 0xb4, always: true, check: strict}
+      length: varint32
+  - {name: lightFlags, type: u8, max: 15, doc: "Bits 0 and 1: block light all 0 or all 15."}
+  - {name: blockLight, type: LightData, if: "(lightFlags & 3) == 0"}

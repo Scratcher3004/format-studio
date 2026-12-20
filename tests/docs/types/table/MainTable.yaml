@@ -1,0 +1,10 @@
+struct: MainTable
+doc: >
+  One table of the main file's chain. length counts the whole table including its 16 byte header. The bytes after count entries
+  can hold stale entries: they are ignored when reading, and written as zeros.
+fields:
+  - {name: length, type: i32, min: 16, doc: "Bytes of the whole table, including this header."}
+  - {name: continuation, type: i64, doc: "Byte offset of the next table; -1 for none; otherwise a multiple of 512."}
+  - {name: count, type: i32, min: 0, computed: "len(entries)", doc: "The entries in use."}
+  - name: entries
+    type: {sized: "MainTableEntry[count]", length: "length - 16", fill: zero, check: ignore}

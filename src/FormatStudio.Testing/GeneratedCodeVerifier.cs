@@ -21,10 +21,17 @@ namespace FormatStudio.Testing;
 /// </summary>
 public static class GeneratedCodeVerifier
 {
-    /// <summary>Types whose <c>Read</c> works on its own (variants with an external tag need the tag).</summary>
-    public static IEnumerable<TypeDef> StandaloneTypes(FormatProject project) => project.Types.Values
-        .Where(d => d is StructDef { Params.Count: 0 } or BitfieldDef || d is VariantDef { Tag: not null })
-        .OrderBy(d => d.Name, StringComparer.Ordinal);
+    /// <summary>
+    /// Types whose <c>Read</c> works on its own (variants with an external tag need the tag). Types made of bits are left out: they
+    /// only exist inside a bit region, so there are no bytes of their own to read.
+    /// </summary>
+    public static IEnumerable<TypeDef> StandaloneTypes(FormatProject project)
+    {
+        var domains = new Validation.Domains(project);
+        return project.Types.Values
+            .Where(d => (d is StructDef { Params.Count: 0 } or BitfieldDef || d is VariantDef { Tag: not null }) && !domains.IsBit(d))
+            .OrderBy(d => d.Name, StringComparer.Ordinal);
+    }
 
     /// <summary>
     /// Generates the C# of a <c>csharp</c> or <c>csharp-stream</c> target and checks every standalone type with
@@ -74,7 +81,16 @@ public static class GeneratedCodeVerifier
         {
             for (var i = 0; i < iterations; i++)
             {
-                var value = new RandomValues(project, Simulator.FuzzSeed(1, type, i)).Generate(new NamedRef(type));
+                System.Text.Json.Nodes.JsonNode? value;
+                try
+                {
+                    value = new RandomValues(project, Simulator.FuzzSeed(1, type, i)).Generate(new NamedRef(type));
+                }
+                catch (NoRandomValueException)
+                {
+                    continue;
+                }
+
                 var encoded = codec.Encode(new NamedRef(type), value);
                 if (encoded.Success) jobs.Add(HarnessJob.OfType(type, encoded.Bytes));
                 else failures.Add($"{type}: the simulator can't encode a random value: {string.Join("; ", encoded.Diagnostics)}");

@@ -1,0 +1,4 @@
+struct: TextureCubeTest
+doc: Test-only wrapper of a 4 by 4 by 4 block.
+fields:
+  - {name: block, type: "TextureBlock(64)"}

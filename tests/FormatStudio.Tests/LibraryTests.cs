@@ -173,6 +173,82 @@ public class LibraryTests
         Assert.Equal(["java-network"], project.Bind((NativeRef)tagged.Fields[1].Type).Args.Values);
     }
 
+    [Theory]
+    [InlineData("check: strict", PaddingCheck.Strict)]
+    [InlineData("check: strict\n  inherit: [check]", null)]
+    public void AlignChecksAreBakedUnlessInherited(string defaults, PaddingCheck? expected)
+    {
+        var libraries = TestPaths.NewTempDirectory();
+        Pack(libraries, LibraryFile("pads", "1", $"defaults:\n  {defaults}"),
+            ("types/Padded.yaml", "struct: Padded\nfields:\n  - a: u8\n  - {name: p, type: {align: 4}}\n  - b: u8\n  - {name: q, type: {align: 4, check: strict}}\n"));
+        var directory = TestPaths.NewTempDirectory();
+        WriteFiles(directory, ("app.fstudio.yaml", $"""
+            name: app
+            libraries: [{Path.GetRelativePath(directory, libraries).Replace('\\', '/')}]
+            dependencies:
+              - library: pads
+            """));
+        var project = FormatProject.Load(directory);
+        AssertValid(project);
+        var padded = (StructDef)project.Find("pads.Padded")!;
+        Assert.Equal(expected, ((AlignRef)padded.Fields[1].Type).Check);
+        Assert.Equal(PaddingCheck.Strict, ((AlignRef)padded.Fields[3].Type).Check);
+    }
+
+    private static (string Path, string Text)[] BitLibrary(string defaults) =>
+    [
+        LibraryFile("bitlib", "1", $"defaults:\n  {defaults}"),
+        ("types/Shape.yaml", "enum: Shape\ntype: u8\nvalues:\n  circle: 1\n  square: 2\n"),
+        ("types/Run.yaml", "struct: Run\nweight: \"count + Shape::square\"\nfields:\n  - {name: count, type: {uint: 4}}\n  - {name: extra, type: {uint: \"count + Shape::square\"}}\n"),
+        ("types/Pick.yaml", "variant: Pick\ntag: {uint: 1}\ncases:\n  - {name: a, tag: 0, type: Run, weight: \"Shape::circle + 1\"}\n  - {name: b, tag: 1, weight: 1}\n"),
+        ("types/Holder.yaml", "struct: Holder\nfields:\n  - {name: r, type: {bits: Run}}\n  - {name: items, type: {bits: {array: Run, total: \"Shape::square\"}, fill: 0xb4, always: true}}\n  - {name: checked, type: {bits: Pick, check: ignore}}\n  - {name: virt, type: u8, computed: \"Shape::circle\", virtual: true}\n"),
+    ];
+
+    [Theory]
+    [InlineData("check: strict", PaddingCheck.Strict)]
+    [InlineData("check: strict\n  inherit: [check]", null)]
+    public void BitRegionsAreBakedUnlessInherited(string defaults, PaddingCheck? expected)
+    {
+        var libraries = TestPaths.NewTempDirectory();
+        Pack(libraries, BitLibrary(defaults));
+        var directory = TestPaths.NewTempDirectory();
+        WriteFiles(directory, ("app.fstudio.yaml", $"""
+            name: app
+            libraries: [{Path.GetRelativePath(directory, libraries).Replace('\\', '/')}]
+            dependencies:
+              - library: bitlib
+            """));
+        var project = FormatProject.Load(directory);
+        AssertValid(project);
+
+        var holder = (StructDef)project.Find("bitlib.Holder")!;
+        Assert.Equal(new BitRegionRef(new NamedRef("bitlib.Run"), 0, false, expected), holder.Fields[0].Type);
+        // The region's content, the element and the total are baked with the names the library resolves.
+        var items = (BitRegionRef)holder.Fields[1].Type;
+        Assert.Equal((byte)0xb4, items.Fill);
+        Assert.True(items.Always);
+        Assert.Equal(expected, items.Check);
+        var list = (ArrayRef)items.Inner;
+        Assert.Equal(new NamedRef("bitlib.Run"), list.Element);
+        Assert.Equal(LengthKind.Total, list.Length.Kind);
+        Assert.Equal("bitlib.Shape::square", list.Length.Expression);
+        // A check that is written stays.
+        Assert.Equal(PaddingCheck.Ignore, ((BitRegionRef)holder.Fields[2].Type).Check);
+        Assert.Equal("bitlib.Pick", ((NamedRef)((BitRegionRef)holder.Fields[2].Type).Inner).Name);
+        Assert.True(holder.Fields[3].Virtual);
+        Assert.Equal("bitlib.Shape::circle", holder.Fields[3].Computed);
+
+        var run = (StructDef)project.Find("bitlib.Run")!;
+        Assert.Equal("(count + bitlib.Shape::square)", run.Weight);
+        Assert.Equal(new BitIntRef("(count + bitlib.Shape::square)"), run.Fields[1].Type);
+        Assert.Equal(new BitIntRef("4"), run.Fields[0].Type);
+
+        var pick = (VariantDef)project.Find("bitlib.Pick")!;
+        Assert.Equal(new BitIntRef("1"), pick.Tag);
+        Assert.Equal("(bitlib.Shape::circle + 1)", pick.Cases[0].Weight);
+        Assert.Equal("1", pick.Cases[1].Weight);
+    }
+
     [Fact]
     public void VersionsAreChosen()
     {

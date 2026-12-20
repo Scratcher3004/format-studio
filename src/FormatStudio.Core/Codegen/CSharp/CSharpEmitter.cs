@@ -26,6 +26,13 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private bool Streams => options.Io == CSharpIo.Stream;
 
+    protected override bool SupportsBitStreams => true;
+
+    private Validation.Domains? _domains;
+
+    /// <summary>Whether a definition is made of bits (the content of bit regions): it is read and written with the bit reader and writer, and isn't serializable.</summary>
+    private bool IsBit(TypeDef definition) => (_domains ??= new Validation.Domains(Project)).IsBit(definition);
+
     protected override string PathOf(TypeDef definition)
     {
         var folder = definition switch
@@ -66,6 +73,14 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private string WriterParameter(string name = "writer") => Streams ? $"{options.WriterType} {name}" : $"ref {options.WriterType} {name}";
 
+    /// <summary>The reader parameter of the read method of a definition: of bits for a definition made of bits.</summary>
+    private string ReaderParameterOf(TypeDef definition) =>
+        !IsBit(definition) ? ReaderParameter : Streams ? $"{options.BitReaderType} reader" : $"ref {options.BitReaderType} reader";
+
+    /// <summary>The writer parameter of the write method of a definition: of bits for a definition made of bits.</summary>
+    private string WriterParameterOf(TypeDef definition) =>
+        !IsBit(definition) ? WriterParameter() : Streams ? $"{options.BitWriterType} writer" : $"ref {options.BitWriterType} writer";
+
     /// <summary>A reader or writer as an argument (by reference for spans).</summary>
     private string Pass(string name) => Streams ? name : "ref " + name;
 
@@ -99,7 +114,16 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
     }
 
     /// <summary>The C# member name of a field or case, avoiding the enclosing type name and generated members.</summary>
-    private static string Member(string name, string owner) => name == owner || Reserved.Contains(name) ? name + "Value" : Id(name);
+    private string Member(string name, string owner) =>
+        name == owner || Reserved.Contains(name) || name == "Weight" && HasWeightMethod(owner) ? name + "Value" : Id(name);
+
+    /// <summary>Whether a definition (by its C# name) has the <c>Weight()</c> method of its weights, which a member can't be named like.</summary>
+    private bool HasWeightMethod(string owner) => Generated.FirstOrDefault(d => CsName(d) == owner) switch
+    {
+        StructDef structDef => structDef.Weight != null,
+        VariantDef variant => variant.Cases.Any(c => c.Weight != null),
+        _ => false,
+    };
 
     protected override string MemberName(string name, string owner) =>
         Member(name, Generated.FirstOrDefault(d => d.Name == owner) is { } definition ? CsName(definition) : owner);
@@ -114,10 +138,10 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         PrimitiveKind.I8 => "sbyte",
         PrimitiveKind.U16 => "ushort",
         PrimitiveKind.I16 => "short",
-        PrimitiveKind.U32 or PrimitiveKind.VarUInt32 => "uint",
-        PrimitiveKind.I32 or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => "int",
-        PrimitiveKind.U64 or PrimitiveKind.VarUInt64 => "ulong",
-        PrimitiveKind.I64 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag64 => "long",
+        PrimitiveKind.U24 or PrimitiveKind.U32 or PrimitiveKind.VarUInt32 => "uint",
+        PrimitiveKind.I24 or PrimitiveKind.I32 or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => "int",
+        PrimitiveKind.U40 or PrimitiveKind.U64 or PrimitiveKind.VarUInt64 => "ulong",
+        PrimitiveKind.I40 or PrimitiveKind.I64 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag64 => "long",
         PrimitiveKind.F16 => "global::System.Half",
         PrimitiveKind.F32 => "float",
         PrimitiveKind.F64 => "double",
@@ -136,12 +160,30 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         OptionalRef optional => Nullable(Type(optional.Inner, qualified)),
         SizedRef sized => Type(sized.Inner, qualified),
         FixedPointRef => "double",
+        BitRef => "bool",
+        BitIntRef bits => BitIntType(bits),
+        BitVarRef bitvar => bitvar.Max <= 32 ? "uint" : "ulong",
+        BitRegionRef region => Type(region.Inner, qualified),
         NamedRef named when BoundType(named) is { } bound => bound,
         NamedRef named => Definition(named.Name) is AliasDef alias && !IsExcluded(named.Name)
             ? Type(alias.Target, qualified)
             : TypeName(Definition(named.Name), qualified),
+        AlignRef => throw new CodegenException("align has no value"),
         _ => throw new CodegenException($"Unsupported type {type}"),
     };
+
+    /// <summary>
+    /// The C# type of a bit integer, like that of a bit field member: <c>uint</c> up to 32 bits, <c>ulong</c> above (and for a width
+    /// given by an expression), <c>int</c> or <c>long</c> when signed; a biased integer is the value without the bias (<c>int</c> when its range fits).
+    /// </summary>
+    private static string BitIntType(BitIntRef bits)
+    {
+        if (bits.Signed) return bits.LiteralWidth is <= 32 ? "int" : "long";
+        if (bits.Excess == 0) return bits.LiteralWidth is <= 32 ? "uint" : "ulong";
+        if (bits.LiteralWidth is not { } width) return "long";
+        var max = (width >= 64 ? 18446744073709551615m : (decimal)((1UL << (int)width) - 1)) - bits.Excess;
+        return -(decimal)bits.Excess >= int.MinValue && max <= int.MaxValue ? "int" : "long";
+    }
 
     private static string Nullable(string type) => type.EndsWith('?') ? type : type + "?";
 
@@ -153,7 +195,8 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private bool IsValueType(TypeRef type) => Unalias(type) switch
     {
-        PrimitiveRef or FixedPointRef => true,
+        PrimitiveRef or FixedPointRef or BitRef or BitIntRef or BitVarRef => true,
+        BitRegionRef region => IsValueType(region.Inner),
         SizedRef sized => IsValueType(sized.Inner),
         NativeRef native => ValueTypeArgument(native) is { } inner ? IsValueType(inner) : Native(native).Codegen.IsValueType,
         NamedRef named when Binding(named) is { } bound => bound.IsValueType,
@@ -222,6 +265,9 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     protected override string ByteLength(Value value) =>
         $"(long)global::System.Text.Encoding.UTF8.GetByteCount({(value.MayBeNull ? $"{value.Raw} ?? \"\"" : value.Raw)})";
+
+    protected override string BitLength(string value) =>
+        $"(64L - global::System.Numerics.BitOperations.LeadingZeroCount(unchecked((ulong)({value}))))";
 
     protected override string TagNumber(Value value) => $"(long){value.Raw}.Kind";
 
@@ -333,8 +379,8 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         var interfaceName = !structDef.IsPacket ? options.SerializableInterface
             : structDef.TextId != null ? options.TextPacketInterface
             : options.PacketInterface;
-        // A struct with parameters can't be read without them, so it has no interface.
-        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name}" + (structDef.Params.Count > 0 ? "" : $" : {interfaceName}<{name}>"));
+        // A struct with parameters can't be read without them, and one of bits only exists inside a bit region: neither has the interface.
+        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name}" + (structDef.Params.Count > 0 || IsBit(structDef) ? "" : $" : {interfaceName}<{name}>"));
         if (structDef.IsPacket)
         {
             if (!structDef.HasId) throw new CodegenException("A packet needs an id");
@@ -356,6 +402,15 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         ReadMethod(structDef, w);
         w.Line();
         WriteMethod(structDef, w, isClass);
+        if (structDef.Weight != null)
+        {
+            w.Line();
+            w.Line("/// <summary>What this value counts for in an array with a total.</summary>");
+            w.Open($"public {(isClass ? "" : "readonly ")}long Weight()");
+            w.Line($"return {StructWeight(structDef, field => $"this.{Member(field.Name, name)}")};");
+            w.Close();
+        }
+
         w.Close();
         return Header() + w;
     }
@@ -371,7 +426,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private void ReadMethod(StructDef structDef, CodeWriter w)
     {
-        w.Open($"public static {CsName(structDef)} Read({ReaderParameter}{ParameterList(structDef)})");
+        w.Open($"public static {CsName(structDef)} Read({ReaderParameterOf(structDef)}{ParameterList(structDef)})");
         w.Line($"var result = new {Global(structDef)}();");
         ReadFields(structDef, w, f => Access(f, "result.", structDef));
         w.Line("return result;");
@@ -391,9 +446,11 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     protected override void CheckRange(StructDef structDef, FieldDef field, string value, CodeWriter w)
     {
-        if (!options.ValidateRanges || Unalias(field.Type) is not PrimitiveRef { Kind: not PrimitiveKind.Uuid and not PrimitiveKind.Bool } primitive) return;
+        if (!options.ValidateRanges) return;
+        var resolved = Unalias(field.Type);
+        if (resolved is not (PrimitiveRef { Kind: not PrimitiveKind.Uuid and not PrimitiveKind.Bool } or BitIntRef or BitVarRef)) return;
         // Half only compares with Half.
-        if (primitive.Kind == PrimitiveKind.F16) value = $"(double){value}";
+        if (resolved is PrimitiveRef { Kind: PrimitiveKind.F16 }) value = $"(double){value}";
         var checks = new List<string>();
         if (field.Min is { } min) checks.Add($"{value} < {min.ToString(CultureInfo.InvariantCulture)}");
         if (field.Max is { } max) checks.Add($"{value} > {max.ToString(CultureInfo.InvariantCulture)}");
@@ -410,8 +467,10 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
                 var memberName = constant.GetValueKind() == JsonValueKind.String ? constant.GetValue<string>() : null;
                 if (memberName != null && enumDef.FindByName(memberName) != null) return $"{Global(enumDef)}.{Id(memberName)}";
                 return $"({Global(enumDef)}){Simulation.JsonValues.Number(constant)}";
-            case PrimitiveRef { Kind: PrimitiveKind.Bool }:
+            case PrimitiveRef { Kind: PrimitiveKind.Bool } or BitRef:
                 return constant.GetValueKind() == JsonValueKind.True ? "true" : "false";
+            case BitIntRef or BitVarRef:
+                return $"({Type(resolved)}){Simulation.JsonValues.Number(constant)?.ToString(CultureInfo.InvariantCulture)}";
             case PrimitiveRef { Kind: PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64 } primitive:
                 return $"({PrimitiveType(primitive.Kind)}){Simulation.JsonValues.Double(constant)?.ToString("R", CultureInfo.InvariantCulture)}";
             case PrimitiveRef { Kind: not PrimitiveKind.Uuid } primitive:
@@ -425,7 +484,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
 
     private void WriteMethod(StructDef structDef, CodeWriter w, bool isClass)
     {
-        w.Open($"public {(isClass ? "" : "readonly ")}void Write({WriterParameter()}{ParameterList(structDef)})");
+        w.Open($"public {(isClass ? "" : "readonly ")}void Write({WriterParameterOf(structDef)}{ParameterList(structDef)})");
         WriteFields(structDef, w, f => Access(f, "this.", structDef));
         w.Close();
     }
@@ -434,7 +493,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
     {
         var type = Type(field.Type);
         var resolved = Unalias(field.Type);
-        if (resolved is PrimitiveRef { Kind: PrimitiveKind.Bool }) code = kind == ValueKind.Bool ? code : $"({code} != 0)";
+        if (resolved is PrimitiveRef { Kind: PrimitiveKind.Bool } or BitRef) code = kind == ValueKind.Bool ? code : $"({code} != 0)";
         else if (kind == ValueKind.Bool) code = $"({type})({code} ? 1 : 0)";
         else code = resolved is NamedRef ? $"({Type(field.Type, true)})({code})" : $"({type})({code})";
         w.Line($"{type} {name} = {code};");
@@ -446,6 +505,34 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         w.Line($"var {present} = {value} ?? throw new {options.ExceptionType}(\"{structDef.Name}.{field.Name} is required when {field.If!.Replace("\"", "'")}\");");
         return present;
     }
+
+    protected override void ReadMark(string name, string reader, CodeWriter w) => w.Line($"var {name} = {reader}.Position;");
+
+    protected override void WriteMark(string name, string writer, CodeWriter w) => w.Line($"var {name} = {writer}.Written;");
+
+    protected override void ReadAlign(string reader, string mark, int to, string fillBytes, bool strict, int? max, CodeWriter w) =>
+        w.Line($"{reader}.Align({mark}, {to}, new byte[] {{ {fillBytes} }}, {(options.ValidateStrings && strict ? "true" : "false")}, {max?.ToString(CultureInfo.InvariantCulture) ?? "-1"});");
+
+    protected override void WriteAlign(string writer, string mark, int to, string fillBytes, int? max, CodeWriter w) =>
+        w.Line($"{writer}.Align({mark}, {to}, new byte[] {{ {fillBytes} }}, {max?.ToString(CultureInfo.InvariantCulture) ?? "-1"});");
+
+    protected override void MeasureBegin(string buffer, string writer, CodeWriter w)
+    {
+        w.Line(Streams ? $"var {buffer} = new global::System.IO.MemoryStream();" : $"var {buffer} = new global::System.Buffers.ArrayBufferWriter<byte>();");
+        w.Line($"var {writer} = new {options.WriterType}({buffer});");
+    }
+
+    protected override void MeasureEnd(string buffer, string encoded, bool crc, CodeWriter w) =>
+        w.Line(Streams
+            ? $"var {encoded} = new global::System.ReadOnlySpan<byte>({buffer}.GetBuffer(), 0, (int){buffer}.Length);"
+            : $"var {encoded} = {buffer}.WrittenSpan;");
+
+    protected override string ByteCount(string encoded) => $"(long){encoded}.Length";
+
+    protected override string Crc32(string encoded) => $"(long)global::{options.RuntimeNamespace}.FormatCrc32.Compute({encoded})";
+
+    protected override void CheckComputedValue(StructDef structDef, FieldDef field, string actual, string expected, CodeWriter w) =>
+        w.Line($"if ({actual} != {expected}) throw new {options.ExceptionType}({Literal($"{structDef.Name}.{field.Name} doesn't match {field.Computed}")});");
 
     // ------------------------------------------------------------------ reading values
 
@@ -556,6 +643,36 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         var elementType = Type(array.Element, true);
         var result = Temp("array");
         var elementContext = context.Element();
+        if (array.Length.Kind == LengthKind.Total)
+        {
+            // Elements follow until their weights add up to the total (see the simulator, which gives the same errors).
+            var reader = context.Reader;
+            var list = Temp("list");
+            var total = Temp("total");
+            var reached = Temp("reached");
+            var before = Temp("before");
+            var item = Temp("item");
+            var weight = Temp("weight");
+            var exception = options.ExceptionType;
+            w.Line($"var {list} = new global::System.Collections.Generic.List<{elementType}>();");
+            w.Line($"long {total} = {TotalOf(array.Length, context)};");
+            w.Line($"if ({total} < 0) throw new {exception}($\"Negative total {{{total}}}\");");
+            w.Line($"long {reached} = 0;");
+            w.Open($"while ({reached} < {total})");
+            w.Line($"if ({list}.Count >= {reader}.MaxCount) throw new {exception}($\"More than {{{reader}.MaxCount}} elements\");");
+            w.Line($"var {before} = {reader}.Position;");
+            w.Line($"var {item} = {Read(array.Element, w, elementContext)};");
+            w.Line($"long {weight} = {ElementWeight(array.Element, item)};");
+            w.Line($"if ({weight} < 0 || {weight} > int.MaxValue) throw new {exception}($\"The weight of element {{{list}.Count}} is {{{weight}}}, which is not a non-negative integer\");");
+            w.Line($"if ({weight} == 0 && {reader}.Position == {before}) throw new {exception}($\"Element {{{list}.Count}} reads nothing and weighs 0, so the list would never end\");");
+            w.Line($"if ({reached} + {weight} > {total}) throw new {exception}($\"Element {{{list}.Count}} adds {{{weight}}} to {{{reached}}}, which is past the total {{{total}}}\");");
+            w.Line($"{reached} += {weight};");
+            w.Line($"{list}.Add({item});");
+            w.Close();
+            w.Line($"var {result} = {list}.ToArray();");
+            return result;
+        }
+
         if (array.Length.Kind == LengthKind.Until)
         {
             var list = Temp("list");
@@ -762,11 +879,46 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
     {
         var items = Temp("items");
         w.Line($"var {items} = {value};");
+        if (array.Length.Kind == LengthKind.Total)
+        {
+            WriteTotalArray(array, items, w, context);
+            return;
+        }
+
         WriteCount(array.Length, $"{items}.Length", w, context, What(context));
         var item = Temp("item");
         w.Open($"foreach (var {item} in {items})");
         Write(array.Element, item, w, context.Element());
         w.Close();
+    }
+
+    /// <summary>The elements of an array with a total: all of them must be needed to reach it, and none may pass it.</summary>
+    private void WriteTotalArray(ArrayRef array, string items, CodeWriter w, Context context)
+    {
+        var writer = context.Writer;
+        var total = Temp("total");
+        var reached = Temp("reached");
+        var index = Temp("index");
+        var before = Temp("before");
+        var item = Temp("item");
+        var weight = Temp("weight");
+        var exception = options.ExceptionType;
+        w.Line($"long {total} = {TotalOf(array.Length, context)};");
+        w.Line($"if ({total} < 0) throw new {exception}($\"Negative total {{{total}}}\");");
+        w.Line($"long {reached} = 0;");
+        w.Line($"var {index} = 0;");
+        w.Open($"foreach (var {item} in {items})");
+        w.Line($"if ({reached} >= {total}) throw new {exception}($\"The total {{{total}}} is reached, so a reader stops before element {{{index}}}\");");
+        w.Line($"var {before} = {writer}.Written;");
+        Write(array.Element, item, w, context.Element());
+        w.Line($"long {weight} = {ElementWeight(array.Element, item)};");
+        w.Line($"if ({weight} < 0 || {weight} > int.MaxValue) throw new {exception}($\"The weight of element {{{index}}} is {{{weight}}}, which is not a non-negative integer\");");
+        w.Line($"if ({weight} == 0 && {writer}.Written == {before}) throw new {exception}($\"Element {{{index}}} writes nothing and weighs 0, so the list would never end\");");
+        w.Line($"if ({reached} + {weight} > {total}) throw new {exception}($\"Element {{{index}}} adds {{{weight}}} to {{{reached}}}, which is past the total {{{total}}}\");");
+        w.Line($"{reached} += {weight};");
+        w.Line($"{index}++;");
+        w.Close();
+        w.Line($"if ({reached} != {total}) throw new {exception}($\"The elements add up to {{{reached}}}, but the total is {{{total}}}\");");
     }
 
     protected override void WriteMap(MapRef map, string value, CodeWriter w, Context context)
@@ -833,6 +985,64 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
     protected override void WriteDefinition(TypeDef definition, string value, CodeWriter w, Context context) =>
         w.Line($"{value}.Write({Pass(context.Writer)});");
 
+    // ------------------------------------------------------------------ bit streams
+
+    protected override string ReadBit(CodeWriter w, Context context) => $"{context.Reader}.ReadBit()";
+
+    protected override void WriteBit(string value, CodeWriter w, Context context) => w.Line($"{context.Writer}.WriteBit({value});");
+
+    protected override string ReadBits(BitIntRef bits, string width, CodeWriter w, Context context)
+    {
+        var raw = bits.Signed ? $"{context.Reader}.ReadSignedBits({width})" : $"{context.Reader}.ReadBits({width})";
+        var type = BitIntType(bits);
+        // The bias is taken off in 64 bits, wrapping like the arithmetic of expressions; the type holds the result (see BitIntType).
+        if (bits.Excess != 0) return $"({type})unchecked((long){raw} - {bits.Excess.ToString(CultureInfo.InvariantCulture)}L)";
+        return bits.Signed ? (type == "int" ? $"(int){raw}" : raw) : (type == "uint" ? $"(uint){raw}" : raw);
+    }
+
+    protected override void WriteBits(BitIntRef bits, string width, string value, CodeWriter w, Context context)
+    {
+        if (bits.Signed)
+            w.Line($"{context.Writer}.WriteSignedBits({value}, {width});");
+        else if (bits.Excess != 0)
+            w.Line($"{context.Writer}.WriteBits(unchecked((ulong)((long){value} + {bits.Excess.ToString(CultureInfo.InvariantCulture)}L)), {width});");
+        else
+            w.Line($"{context.Writer}.WriteBits({value}, {width});");
+    }
+
+    protected override string ReadBitVar(BitVarRef bitvar, CodeWriter w, Context context)
+    {
+        var raw = $"{context.Reader}.ReadBitVar({bitvar.Group}, {bitvar.Max})";
+        return bitvar.Max <= 32 ? $"(uint){raw}" : raw;
+    }
+
+    protected override void WriteBitVar(BitVarRef bitvar, string value, CodeWriter w, Context context) =>
+        w.Line($"{context.Writer}.WriteBitVar({value}, {bitvar.Group}, {bitvar.Max});");
+
+    protected override string ReadBitRegion(BitRegionRef region, CodeWriter w, Context context)
+    {
+        var bits = Temp("bits");
+        var value = Temp("value");
+        w.Line($"var {bits} = new {options.BitReaderType}({Pass(context.Reader)});");
+        w.Line($"{Type(region.Inner, true)} {value} = {Read(region.Inner, w, context.WithReader(bits))};");
+        var finish = $"{bits}.Finish({region.Fill}, {(region.Always ? "true" : "false")}, {(options.ValidateStrings && StrictBitPadding(region) ? "true" : "false")})";
+        // The span reader works on a copy of the byte reader, which skips what the region took.
+        w.Line(Streams ? $"{finish};" : $"{context.Reader}.Skip({finish});");
+        return value;
+    }
+
+    protected override void WriteBitRegion(BitRegionRef region, string value, CodeWriter w, Context context)
+    {
+        var bits = Temp("bits");
+        w.Line($"var {bits} = new {options.BitWriterType}({Pass(context.Writer)});");
+        Write(region.Inner, value, w, context.WithWriter(bits));
+        var finish = $"{bits}.Finish({region.Fill}, {(region.Always ? "true" : "false")})";
+        // The span writer works on a copy of the byte writer, which counts what the region wrote.
+        w.Line(Streams ? $"{finish};" : $"{context.Writer}.AddWritten({finish});");
+    }
+
+    protected override string ItemWeight(string item) => $"{item}.Weight()";
+
     // ------------------------------------------------------------------ variants
 
     private string VariantTagType(VariantDef variant, bool qualified) =>
@@ -861,14 +1071,18 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         var tagType = VariantTagType(variant, false);
         Doc(w, variant.Doc, variant.Tag != null ? $"Tag: {Describe(variant.Tag)}." : "The tag is stored outside (see the fields using it).",
             isClass ? "A class because it contains itself." : null);
-        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name} : {options.SerializableInterface}<{name}>");
+        // A variant of bits is read and written from a bit region's content, with the reader and writer of bits, and has no interface.
+        var bit = IsBit(variant);
+        var resolvedTag = variant.Tag != null ? Unalias(variant.Tag) : null;
+        var bitTag = resolvedTag as BitIntRef;
+        if (bitTag != null && bitTag.LiteralWidth == null) throw new CodegenException("The width of the tag of a variant must be a constant");
+        w.Open($"public {(isClass ? "sealed partial class" : "partial struct")} {name}{(bit ? "" : $" : {options.SerializableInterface}<{name}>")}");
 
         var stringTags = Project.TagKind(variant) == VariantTagKind.String;
-        var resolvedTag = variant.Tag != null ? Unalias(variant.Tag) : null;
         if (tagType == "Case")
         {
             // String tags are mapped to the case index; CaseOf and TagOf convert.
-            var underlying = stringTags ? "int" : resolvedTag is PrimitiveRef primitive ? PrimitiveType(primitive.Kind) : "long";
+            var underlying = stringTags ? "int" : resolvedTag is PrimitiveRef primitive ? PrimitiveType(primitive.Kind) : bitTag != null ? BitIntType(bitTag) : "long";
             w.Open($"public enum Case : {underlying}");
             for (var i = 0; i < variant.Cases.Count; i++)
                 w.Line($"{Id(variant.Cases[i].Name)} = {(stringTags ? i : variant.Cases[i].TagValue)},");
@@ -913,20 +1127,22 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         }
 
         w.Line();
-        w.Open($"public static {name} Read({ReaderParameter})");
+        w.Open($"public static {name} Read({ReaderParameterOf(variant)})");
         if (variant.Tag is NamedRef tagRef && TagEnum(variant) is { } tagEnum)
             w.Line($"return Read({Pass("reader")}, ({Global(tagEnum)})reader.Read{Method(tagRef.As ?? tagEnum.Type)}());");
         else if (variant.Tag != null && stringTags)
             w.Line($"return Read({Pass("reader")}, CaseOf({Read(variant.Tag, w, Context.Empty)}));");
         else if (resolvedTag is PrimitiveRef primitive)
             w.Line($"return Read({Pass("reader")}, ({Global(variant)}.Case)reader.Read{Method(primitive)}());");
+        else if (bitTag != null)
+            w.Line($"return Read({Pass("reader")}, ({Global(variant)}.Case)reader.ReadBits({bitTag.LiteralWidth}));");
         else
             w.Line($"throw new {options.ExceptionType}(\"{name} needs its tag from the enclosing type\");");
 
         w.Close();
         w.Line();
 
-        w.Open($"public static {name} Read({ReaderParameter}, {tagType} kind)");
+        w.Open($"public static {name} Read({ReaderParameterOf(variant)}, {tagType} kind)");
         w.Line($"var result = new {Global(variant)} {{ Kind = kind }};");
         w.Open("switch (kind)");
         foreach (var variantCase in variant.Cases)
@@ -947,8 +1163,12 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         w.Line();
 
         var readOnly = isClass ? "" : "readonly ";
-        w.Open($"public {readOnly}void Write({WriterParameter()})");
-        if (TagEnum(variant) != null || resolvedTag is PrimitiveRef)
+        w.Open($"public {readOnly}void Write({WriterParameterOf(variant)})");
+        if (bitTag != null)
+        {
+            w.Line($"writer.WriteBits((ulong)Kind, {bitTag.LiteralWidth});");
+        }
+        else if (TagEnum(variant) != null || resolvedTag is PrimitiveRef)
         {
             var wire = TagWire(variant)!;
             w.Line($"writer.Write{Method(wire)}(({PrimitiveType(wire.Kind)})Kind);");
@@ -962,7 +1182,7 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         w.Close();
         w.Line();
 
-        w.Open($"public {readOnly}void WriteContent({WriterParameter()})");
+        w.Open($"public {readOnly}void WriteContent({WriterParameterOf(variant)})");
         w.Open("switch (Kind)");
         foreach (var variantCase in variant.Cases)
         {
@@ -977,8 +1197,33 @@ internal sealed class CSharpEmitter(FormatProject project, CSharpOptions options
         w.Line($"    throw new {options.ExceptionType}($\"Unknown {name} tag {{Kind}}\");");
         w.Close();
         w.Close();
+        if (variant.Cases.Any(c => c.Weight != null)) WeightMethod(variant, name, isClass, w);
         w.Close();
         return Header() + w;
+    }
+
+    /// <summary>The weight of the active case (see <see cref="VariantCase.Weight"/>): what the value counts for in an array with a total.</summary>
+    private void WeightMethod(VariantDef variant, string name, bool isClass, CodeWriter w)
+    {
+        w.Line();
+        w.Line("/// <summary>What this value counts for in an array with a total.</summary>");
+        w.Open($"public {(isClass ? "" : "readonly ")}long Weight()");
+        w.Open("switch (Kind)");
+        foreach (var variantCase in variant.Cases)
+        {
+            w.Line($"case {CaseValue(variant, variantCase)}:");
+            w.Indent();
+            // A case without a weight can't be put in the array (the simulator reports it as a data error, too).
+            w.Line(variantCase.Weight == null
+                ? $"throw new {options.ExceptionType}({Literal($"Case {variantCase.Name} of {variant.Name} has no weight; add 'weight:' to it").Replace("\\u0027", "'")});"
+                : $"return {CaseWeight(variant, variantCase, Member(variantCase.Name, name), (payload, field) => $"{Member(variantCase.Name, name)}.{MemberName(field.Name, payload.Name)}")};");
+            w.Outdent();
+        }
+
+        w.Line("default:");
+        w.Line($"    throw new global::System.InvalidOperationException($\"Unknown {name} tag {{Kind}}\");");
+        w.Close();
+        w.Close();
     }
 
     // ------------------------------------------------------------------ registry

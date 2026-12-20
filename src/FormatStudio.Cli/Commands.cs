@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using FormatStudio.Codegen;
+using FormatStudio.Codegen.Docs;
 using FormatStudio.Dsl;
 using FormatStudio.Importers;
 using FormatStudio.Model;
@@ -280,6 +281,7 @@ internal static class Commands
         if (length > 12) preview += "..";
         var name = new string(' ', depth * 2) + node.Name;
         var text = $"{node.Offset,6:x4} {node.Length,5}  {name,-40} {node.Type,-24} {preview,-26} {node.Display}";
+        if (node.BitOffset is { } bit) text = text.TrimEnd() + $"  [bits {bit}+{node.BitLength}]";
         if (node.Error != null) text += $"  <-- {node.Error}";
         Console.WriteLine(text.TrimEnd());
         foreach (var child in node.Children) PrintTree(child, bytes, depth + 1);
@@ -290,9 +292,20 @@ internal static class Commands
         var line = CommandLine.Parse(args, ["project", "json", "json-file", "seed", "out"], ["random", "tree"]);
         if (line.Positional.Count != 1) throw new UsageException("Usage: format-studio encode <type> (--json <json> | --json-file <file> | --random)");
         var project = LoadProject(line);
-        var type = Codec.ParseType(line.Positional[0]);
+        var type = project.Normalize(Codec.ParseType(line.Positional[0]));
         JsonNode? value;
-        if (line.Has("random")) value = new RandomValues(project, line.Int("seed", Environment.TickCount)).Generate(type);
+        if (line.Has("random"))
+        {
+            try
+            {
+                value = new RandomValues(project, line.Int("seed", Environment.TickCount)).Generate(type);
+            }
+            catch (NoRandomValueException e)
+            {
+                Console.Error.WriteLine($"error: {e.Message}");
+                return 1;
+            }
+        }
         else if (line.Single("json") is { } json) value = JsonNode.Parse(json);
         else if (line.Single("json-file") is { } file) value = JsonNode.Parse(File.ReadAllText(file));
         else throw new UsageException("Pass --json, --json-file or --random.");
@@ -316,7 +329,7 @@ internal static class Commands
         if (line.Single("hex") is { } hex)
         {
             if (line.Positional.Count != 1) throw new UsageException("--hex needs exactly one type.");
-            var result = Simulator.RoundTripBytes(new Codec(project), Codec.ParseType(line.Positional[0]), Hex.Parse(hex));
+            var result = Simulator.RoundTripBytes(new Codec(project), project.Normalize(Codec.ParseType(line.Positional[0])), Hex.Parse(hex));
             PrintDiagnostics(result.Diagnostics);
             Console.WriteLine(result.Success ? "OK" : "FAILED");
             return result.Success ? 0 : 1;
@@ -328,7 +341,8 @@ internal static class Commands
         var iterations = line.Int("iterations", 20);
         var failures = 0;
         var total = 0;
-        foreach (var group in Simulator.Fuzz(project, types.OrderBy(t => t.Name, StringComparer.Ordinal), line.Int("seed", 1), iterations)
+        var skipped = 0;
+        foreach (var group in Simulator.Fuzz(project, types.OrderBy(t => t.Name, StringComparer.Ordinal), line.Int("seed", 1), iterations, (_, count) => skipped += count)
                      .GroupBy(r => r.Type))
         {
             var results = group.ToList();
@@ -351,7 +365,7 @@ internal static class Commands
             }
         }
 
-        Console.WriteLine($"{total - failures} of {total} round trips passed.");
+        Console.WriteLine($"{total - failures} of {total} round trips passed." + (skipped > 0 ? $" {skipped} seeds skipped, no random value fit them." : ""));
         return failures == 0 ? 0 : 1;
     }
 
@@ -498,7 +512,12 @@ internal static class Commands
         if (project.Diagnostics.HasErrors) throw new UsageException("Fix the errors above first (format-studio validate).");
         var targets = project.Settings.Codegen.Where(t => line.Positional.Count == 0 || line.Positional.Contains(t.Name)).ToList();
         if (targets.Count == 0) throw new UsageException("No codegen targets (add 'codegen:' to the project file).");
+        return RunTargets(project, targets, line);
+    }
 
+    /// <summary>Generates (or with --check, compares, or with --dry-run, counts) the output of targets; the exit code of generate and docs.</summary>
+    private static int RunTargets(FormatProject project, IEnumerable<CodegenTarget> targets, CommandLine line)
+    {
         var exit = 0;
         foreach (var target in targets)
         {
@@ -532,6 +551,94 @@ internal static class Commands
         }
 
         return exit;
+    }
+
+    private const string DocsUsage = "Usage: format-studio docs [<target>...] [--check] [--dry-run] [--no-clean] | docs list [<target>...] | docs verify [<type>...] [--iterations <n>] [--seed <n>]";
+
+    /// <summary>The codegen targets of the markdown generator, by name when names are given.</summary>
+    private static List<CodegenTarget> DocsTargets(FormatProject project, IEnumerable<string> names)
+    {
+        var wanted = names.ToList();
+        var targets = project.Settings.Codegen.Where(t => t.Generator == MarkdownGenerator.GeneratorName).ToList();
+        if (targets.Count == 0)
+            throw new UsageException("No documentation target. Add one to the project file, with templates in docs/*.fsdoc.md (see docs/docs.md):\n" +
+                                     "  codegen:\n    - name: docs\n      generator: markdown\n      output: generated/docs");
+        foreach (var name in wanted.Where(n => targets.All(t => t.Name != n)))
+            throw new UsageException($"No documentation target '{name}' (targets: {string.Join(", ", targets.Select(t => t.Name))}).");
+        return targets.Where(t => wanted.Count == 0 || wanted.Contains(t.Name)).ToList();
+    }
+
+    public static int Docs(string[] args)
+    {
+        var line = CommandLine.Parse(args, ["project", "iterations", "seed"], ["no-clean", "dry-run", "check"]);
+        var sub = line.Positional.FirstOrDefault() is "list" or "verify" ? line.Positional[0] : null;
+        var rest = line.Positional.Skip(sub == null ? 0 : 1).ToList();
+        if (sub != "verify" && (line.Single("iterations") != null || line.Single("seed") != null)) throw new UsageException($"--iterations and --seed belong to docs verify. {DocsUsage}");
+        if (sub != null && (line.Has("check") || line.Has("dry-run") || line.Has("no-clean"))) throw new UsageException($"docs {sub} takes no --check, --dry-run or --no-clean. {DocsUsage}");
+        var project = LoadProject(line);
+        if (project.Diagnostics.HasErrors) throw new UsageException("Fix the errors above first (format-studio validate).");
+        return sub switch
+        {
+            "list" => DocsList(project, DocsTargets(project, rest)),
+            "verify" => DocsVerify(project, rest, line.Int("iterations", 20), line.Int("seed", 1)),
+            _ => RunTargets(project, DocsTargets(project, rest), line),
+        };
+    }
+
+    private static int DocsList(FormatProject project, IEnumerable<CodegenTarget> targets)
+    {
+        var exit = 0;
+        foreach (var target in targets)
+        {
+            var errors = new DiagnosticBag();
+            var set = MarkdownGenerator.Compose(project, target.Options, errors);
+            PrintDiagnostics(errors);
+            if (set == null)
+            {
+                exit = 1;
+                continue;
+            }
+
+            PrintDiagnostics(set.Diagnostics);
+            if (set.Diagnostics.HasErrors) exit = 1;
+            Console.WriteLine($"{target.Name}: {set.Documents.Count} {(set.Documents.Count == 1 ? "document" : "documents")} in {target.Output}");
+            foreach (var document in set.Documents)
+            {
+                Console.WriteLine($"  {document.Output}  <- {document.Template ?? "(built-in)"}" + (document.Content == null ? "  (errors: not generated)" : ""));
+                Console.WriteLine($"    {document.Placed.Count} {(document.Placed.Count == 1 ? "definition" : "definitions")}" + (document.Placed.Count > 0 ? ": " + string.Join(", ", document.Placed.Select(d => d.QualifiedName)) : ""));
+            }
+
+            Console.WriteLine($"  not in any document: {(set.Unplaced.Count == 0 ? "none" : string.Join(", ", set.Unplaced.Select(d => d.QualifiedName)))}");
+        }
+
+        return exit;
+    }
+
+    private static int DocsVerify(FormatProject project, IReadOnlyList<string> types, int iterations, int seed)
+    {
+        if (iterations < 1) throw new UsageException($"--iterations must be at least 1, not {iterations}. {DocsUsage}");
+        LayoutVerification result;
+        try
+        {
+            result = LayoutVerifier.Check(project, types.Count == 0 ? null : types, iterations, seed);
+        }
+        catch (FormatDefinitionException e)
+        {
+            // A name that is no struct: a typo in a script must not look like a check that passed.
+            throw new UsageException($"{e.Message}. {DocsUsage}");
+        }
+
+        foreach (var skipped in result.Skipped) Console.WriteLine($"skipped: {skipped}");
+        foreach (var failure in result.Failures) Console.Error.WriteLine($"FAILED: {failure}");
+        Console.WriteLine($"{result.Checked} {(result.Checked == 1 ? "definition" : "definitions")} checked, {result.Skipped.Count} skipped, " +
+                          $"{result.Failures.Count} {(result.Failures.Count == 1 ? "failure" : "failures")}.");
+        if (result.Checked == 0 && (types.Count > 0 || result.Skipped.Count > 0))
+        {
+            Console.Error.WriteLine("FAILED: nothing was checked.");
+            return 1;
+        }
+
+        return result.Ok ? 0 : 1;
     }
 
     public static int Generators(string[] args)

@@ -1,0 +1,6 @@
+variant: SparseNode
+doc: "A bit tag that does not name every case: tags 2 and 3 are not cases."
+tag: {uint: 2}
+cases:
+  - {name: low, tag: 0, type: {uint: 4}, weight: 1}
+  - {name: high, tag: 1, type: bit, weight: 1}

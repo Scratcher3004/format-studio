@@ -141,6 +141,9 @@ internal abstract class TargetHarness : IDisposable
             }
         }
 
+        /// <summary>The harness's method for a type: a type with arguments (<c>Name(1,2)</c>) is made an identifier.</summary>
+        private static string CSharpMethod(string type) => TypeMethod(new string(type.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '_').ToArray()));
+
         /// <summary>
         /// A static class <c>Harness</c> with <c>Types</c> (type name → read the bytes, write the value back) and
         /// <c>Registries</c> (registry → read the packet with the id, give its name and write it back; null for an unknown id).
@@ -152,7 +155,7 @@ internal abstract class TargetHarness : IDisposable
             builder.AppendLine($"using {options.RuntimeNamespace};");
             builder.AppendLine("public static class Harness {");
             builder.AppendLine("  public static readonly global::System.Collections.Generic.Dictionary<string, global::System.Func<byte[], byte[]>> Types = new() {");
-            foreach (var type in types) builder.AppendLine($"    [\"{type}\"] = {TypeMethod(type)},");
+            foreach (var type in types) builder.AppendLine($"    [\"{type}\"] = {CSharpMethod(type)},");
             builder.AppendLine("  };");
             builder.AppendLine("  public static readonly global::System.Collections.Generic.Dictionary<string, global::System.Func<uint, byte[], (string Name, byte[] Bytes)?>> Registries = new() {");
             foreach (var registry in registries) builder.AppendLine($"    [\"{registry}\"] = {RegistryMethod(registry)},");
@@ -169,12 +172,16 @@ internal abstract class TargetHarness : IDisposable
                 : $"var buffer = new global::System.Buffers.ArrayBufferWriter<byte>(); var writer = new {options.WriterType}(buffer); value.Write(ref writer); return buffer.WrittenSpan.ToArray();";
             foreach (var type in types)
             {
+                // A struct with parameters is "Name(1,2)": its arguments are literals that the parameter types hold (the planner checks).
+                var open = type.IndexOf('(');
+                var arguments = open < 0 ? "" : ", " + type[(open + 1)..^1];
+                var writeValue = write.Replace("value.Write(ref writer)", $"value.Write(ref writer{arguments})").Replace($"value.Write(new {options.WriterType}(buffer))", $"value.Write(new {options.WriterType}(buffer){arguments})");
                 builder.AppendLine($$"""
-                      static byte[] {{TypeMethod(type)}}(byte[] data) {
+                      static byte[] {{CSharpMethod(type)}}(byte[] data) {
                         var reader = {{newReader}};
-                        var value = global::{{options.Namespace}}.{{className(type)}}.Read({{pass}});
+                        var value = global::{{options.Namespace}}.{{className(open < 0 ? type : type[..open])}}.Read({{pass}}{{arguments}});
                         {{checkEnd}}
-                        {{write}}
+                        {{writeValue}}
                       }
                     """);
             }
@@ -302,15 +309,74 @@ internal abstract class TargetHarness : IDisposable
                         return buffer.toByteArray();
                     }
 
-                    static byte[] roundTrip(String type, byte[] data) throws IOException {
+                    static byte[] roundTrip(String type, byte[] data) throws Exception {
                         // No length: reads like a network stream, counts and the end are only known from the data.
                         FormatReader reader = new FormatReader(new ByteArrayInputStream(data));
                 """);
             // An if per type: a switch whose only label is a throwing default would leave the code after it unreachable.
             foreach (var type in types)
-                builder.AppendLine($"        if (type.equals(\"{type}\")) return write({options.Package}.{className(type)}.read(reader), reader);");
+            {
+                // A struct with parameters is "Name(1,2)": read and written by reflection with the arguments.
+                if (type.IndexOf('(') is var open and >= 0)
+                {
+                    // Long literals: an argument above Integer.MAX_VALUE (a u32 parameter) is no int literal.
+                    var arguments = string.Join(", ", type[(open + 1)..^1].Split(',').Select(a => a + "L"));
+                    builder.AppendLine($"        if (type.equals(\"{type}\")) return withParameters(\"{options.Package}.{className(type[..open])}\", new long[] {{ {arguments} }}, reader);");
+                }
+                else
+                    builder.AppendLine($"        if (type.equals(\"{type}\")) return write({options.Package}.{className(type)}.read(reader), reader);");
+            }
+
             builder.AppendLine("""
                         throw new IllegalArgumentException(type);
+                    }
+
+                    static Object convert(Class<?> type, long value) {
+                        // A value that does not fit the parameter is an error, not truncated: the simulator rejects it as well.
+                        if (type == int.class && value == (int) value) return (int) value;
+                        if (type == long.class) return value;
+                        if (type == short.class && value == (short) value) return (short) value;
+                        if (type == byte.class && value == (byte) value) return (byte) value;
+                        throw new IllegalArgumentException(value + " does not fit the parameter type " + type);
+                    }
+
+                    static byte[] withParameters(String className, long[] arguments, FormatReader reader) throws Exception {
+                        Class<?> type = Class.forName(className);
+                        java.lang.reflect.Method read = null;
+                        java.lang.reflect.Method write = null;
+                        for (java.lang.reflect.Method method : type.getMethods()) {
+                            Class<?>[] parameters = method.getParameterTypes();
+                            if (parameters.length != arguments.length + 1) continue;
+                            if (method.getName().equals("read") && parameters[0] == FormatReader.class) read = method;
+                            if (method.getName().equals("write") && parameters[0] == FormatWriter.class) write = method;
+                        }
+
+                        if (read == null || write == null) throw new IllegalArgumentException(className + " has no read and write with " + arguments.length + " parameters");
+                        Object[] readArguments = new Object[arguments.length + 1];
+                        Object[] writeArguments = new Object[arguments.length + 1];
+                        readArguments[0] = reader;
+                        for (int i = 0; i < arguments.length; i++) {
+                            readArguments[i + 1] = convert(read.getParameterTypes()[i + 1], arguments[i]);
+                            writeArguments[i + 1] = convert(write.getParameterTypes()[i + 1], arguments[i]);
+                        }
+
+                        Object value;
+                        try {
+                            value = read.invoke(null, readArguments);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+                        }
+
+                        if (!reader.atEnd()) throw new IllegalStateException("bytes left");
+                        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+                        writeArguments[0] = new FormatWriter(buffer);
+                        try {
+                            write.invoke(value, writeArguments);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+                        }
+
+                        return buffer.toByteArray();
                     }
 
                     /** The packet's name and hex, or null for an id the registry doesn't know. */

@@ -363,6 +363,7 @@ public sealed class LibraryLoader
                 {
                     case StructDef structDef:
                         foreach (var parameter in structDef.Params) parameter.Type = Type(parameter.Type);
+                        structDef.Weight = Expression(structDef.Weight);
                         foreach (var field in structDef.Fields)
                         {
                             field.Type = Type(field.Type);
@@ -376,7 +377,12 @@ public sealed class LibraryLoader
                         break;
                     case VariantDef variant:
                         variant.Tag = variant.Tag == null ? null : Type(variant.Tag);
-                        foreach (var variantCase in variant.Cases) variantCase.Type = variantCase.Type == null ? null : Type(variantCase.Type);
+                        foreach (var variantCase in variant.Cases)
+                        {
+                            variantCase.Type = variantCase.Type == null ? null : Type(variantCase.Type);
+                            variantCase.Weight = Expression(variantCase.Weight);
+                        }
+
                         break;
                     case AliasDef alias:
                         alias.Target = Type(alias.Target);
@@ -410,7 +416,7 @@ public sealed class LibraryLoader
         {
             LengthKind.Default when !Inherits("length") => new LengthSpec(LengthKind.Prefix, Primitive(_defaults.Length)),
             LengthKind.Prefix => length with { Prefix = Primitive(length.Prefix!) },
-            LengthKind.Expression or LengthKind.Until => length with { Expression = Expression(length.Expression) },
+            LengthKind.Expression or LengthKind.Until or LengthKind.Total => length with { Expression = Expression(length.Expression) },
             _ => length,
         };
 
@@ -465,6 +471,9 @@ public sealed class LibraryLoader
                 Inner = Type(sized.Inner), Length = Length(sized.Length),
                 Check = sized.Fill == null ? sized.Check : sized.Check ?? (Inherits("check") ? null : _defaults.Check),
             },
+            BitIntRef bits => bits with { WidthExpr = Expression(bits.WidthExpr)! },
+            BitRegionRef region => region with { Inner = Type(region.Inner), Check = region.Check ?? (Inherits("check") ? null : _defaults.Check) },
+            AlignRef align => align with { Check = align.Check ?? (Inherits("check") ? null : _defaults.Check) },
             FixedPointRef fixedPoint => fixedPoint with { Base = Primitive(fixedPoint.Base) },
             NativeRef native => Native(native),
             _ => type,

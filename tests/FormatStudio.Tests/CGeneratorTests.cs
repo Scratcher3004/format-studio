@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using FormatStudio.Codegen;
 using FormatStudio.Codegen.C;
+using FormatStudio.Model;
 using FormatStudio.Projects;
 using FormatStudio.Testing;
 
@@ -56,6 +57,95 @@ public class CGeneratorTests
         {
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
+    }
+
+    // ------------------------------------------------------------------ not supported yet
+
+    /// <summary>The 24 and 40 bit integers aren't implemented by the C generator: the definitions that use them are reported, the others are generated.</summary>
+    [Theory]
+    [InlineData("  - a: u24\n", "u24")]
+    [InlineData("  - a: i40be\n", "i40")]
+    [InlineData("  - a: u40[2]\n", "u40")]
+    [InlineData("  - {name: a, type: {string: utf8, length: u24}}\n", "u24")]
+    [InlineData("  - a: Wide\n", "u24")]
+    [InlineData("  - a: Packed\n", "i40")]
+    [InlineData("  - {name: a, type: {fixed: i24, fraction: 4}}\n", "i24")]
+    public void OddWidthIntegersAreReportedAsNotSupported(string fields, string kind)
+    {
+        var project = Project("name: p\nsources: [types/*.yaml]\n",
+            ("Wide.yaml", "enum: Wide\ntype: u24\nvalues:\n  a: 1\n"),
+            ("Packed.yaml", "bitfield: Packed\ntype: i40\nfields:\n  - {name: x, bits: 8}\n"),
+            ("Fine.yaml", "struct: Fine\nfields:\n  - a: u16\n  - b: i32\n"),
+            ("A.yaml", "struct: A\nfields:\n" + fields));
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        var output = CodeGeneration.Generate(project, Target());
+        var errors = output.Diagnostics.Where(d => d.Severity == Severity.Error).Select(d => d.Message).ToList();
+        Assert.Contains(errors, message => message.Contains(kind + " is not supported by the c generator yet", StringComparison.Ordinal));
+        Assert.NotNull(output.FileOf("Fine"));
+    }
+
+    /// <summary><c>min</c>, <c>max</c> and <c>bitlen</c> aren't implemented by the C generator: the definitions that use them are reported, the others are generated.</summary>
+    [Theory]
+    [InlineData("  - {name: b, type: u8, computed: \"min(a, 3)\"}\n", "min() is not supported by the c generator yet")]
+    [InlineData("  - {name: b, type: u8, computed: \"max(a, 3, 4)\"}\n", "max() is not supported by the c generator yet")]
+    [InlineData("  - {name: b, type: u8, computed: \"bitlen(a)\"}\n", "bitlen() is not supported by the c generator yet")]
+    [InlineData("  - {name: items, type: \"u8[min(a, 3)]\"}\n", "min() is not supported by the c generator yet")]
+    [InlineData("  - {name: b, type: u8, if: \"bitlen(a) > 2\"}\n", "bitlen() is not supported by the c generator yet")]
+    public void ExpressionFunctionsAreReportedAsNotSupported(string fields, string message)
+    {
+        var project = Project("name: p\nsources: [types/*.yaml]\n",
+            ("Fine.yaml", "struct: Fine\nfields:\n  - a: u16\n  - b: i32\n"),
+            ("A.yaml", "struct: A\nfields:\n  - a: u8\n" + fields));
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        var output = CodeGeneration.Generate(project, Target());
+        Assert.Contains(output.Diagnostics, d => d.Severity == Severity.Error && d.Message.Contains(message, StringComparison.Ordinal));
+        Assert.NotNull(output.FileOf("Fine"));
+    }
+
+    /// <summary><c>align</c> isn't implemented by the C generator: the structs with align fields are reported (once per struct), the others are generated.</summary>
+    [Fact]
+    public void AlignIsReportedAsNotSupported()
+    {
+        var project = Project("name: p\nsources: [types/*.yaml]\n",
+            ("Fine.yaml", "struct: Fine\nfields:\n  - a: u16\n  - b: i32\n"),
+            ("Padded.yaml", "struct: Padded\nfields:\n  - a: u8\n  - {name: pad, type: {align: 4}}\n  - b: u8\n"));
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        var output = CodeGeneration.Generate(project, Target());
+        Assert.Contains(output.Diagnostics, d => d.Severity == Severity.Error && d.Message.Contains("align is not supported by the c generator yet", StringComparison.Ordinal));
+        Assert.NotNull(output.FileOf("Fine"));
+    }
+
+    /// <summary><c>sizeof</c>, <c>crc32</c> and <c>verify: strict</c> aren't implemented by the C generator: the structs that use them are reported, the others are generated.</summary>
+    [Theory]
+    [InlineData("  - {name: size, type: u32, computed: \"sizeof(a)\"}\n", "sizeof() and crc32() is not supported by the c generator yet")]
+    [InlineData("  - {name: crc, type: u32, computed: \"crc32(a)\"}\n", "sizeof() and crc32() is not supported by the c generator yet")]
+    [InlineData("  - {name: size, type: u32, computed: \"sizeof(a) + 1\", verify: strict}\n", "sizeof() and crc32() is not supported by the c generator yet")]
+    public void SizeAndChecksumAreReportedAsNotSupported(string fields, string message)
+    {
+        var project = Project("name: p\nsources: [types/*.yaml]\n",
+            ("Fine.yaml", "struct: Fine\nfields:\n  - a: u16\n  - b: i32\n"),
+            ("Summed.yaml", "struct: Summed\nfields:\n  - a: u8\n" + fields));
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        var output = CodeGeneration.Generate(project, Target());
+        Assert.Contains(output.Diagnostics, d => d.Severity == Severity.Error && d.Message.Contains(message, StringComparison.Ordinal));
+        Assert.NotNull(output.FileOf("Fine"));
+    }
+
+    /// <summary>A computed field with <c>verify: warn</c> and no <c>sizeof</c> or <c>crc32</c> needs nothing from the generated code.</summary>
+    [Fact]
+    public void VerifyWarnNeedsNothingFromTheGeneratedCode()
+    {
+        var project = Project("name: p\nsources: [types/*.yaml]\n",
+            ("Warned.yaml", "struct: Warned\nfields:\n  - a: u8\n  - {name: b, type: u8, computed: \"a + 1\", verify: warn}\n"));
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        Assert.NotNull(CodeGeneration.Generate(project, Target()).FileOf("Warned"));
+    }
+
+    [Fact]
+    public void ProjectsWithoutOddWidthIntegersAreUnaffected()
+    {
+        var output = Generate(CodegenTests.KitchenSink());
+        Assert.NotNull(output.FileOf("Entry"));
     }
 
     // ------------------------------------------------------------------ damaged data

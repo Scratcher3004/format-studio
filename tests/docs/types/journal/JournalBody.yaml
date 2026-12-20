@@ -1,0 +1,9 @@
+variant: JournalBody
+doc: >
+  The part of an entry after the kind. Kind 0 is a cleared journal (the record is all zeros).
+  Kind 3 is understood only by section files.
+cases:
+  - {name: none, tag: 0, type: JournalRecord}
+  - {name: chunk, tag: 1, type: JournalRecord}
+  - {name: nbt, tag: 2, type: JournalRecord, doc: "The world NBT."}
+  - {name: chunkBatch, tag: 3, type: JournalBatch}

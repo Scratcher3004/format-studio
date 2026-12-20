@@ -1,0 +1,12 @@
+bitfield: SectionFlagData
+doc: >
+  One big endian long at the end of a section: the number of non-air blocks, and how many light values are 0 or 15.
+type: u64
+lsbFirst: true
+fields:
+  - {name: nonAir, bits: 13}
+  - {name: skyLight0, bits: 12}
+  - {name: skyLight15, bits: 12}
+  - {name: blockLight0, bits: 12}
+  - {name: blockLight15, bits: 12}
+  - {name: unused, bits: 3}

@@ -1,0 +1,8 @@
+struct: ChunkData
+params: {version: varint32, compressed: bool}
+doc: The data of a chunk (the blob without its envelope), trimmed for the fixture.
+fields:
+  - {name: dataFixVersion, type: varint32, doc: The Minecraft data version of the data.}
+  - {name: biomes, type: "Utf[varint32]", doc: "The global biome palette (plain strings, not ring buffer strings)."}
+  - {name: flags, type: SectionFlagData}
+  - {name: custom, type: "u8[varint32]", if: "version >= 2", doc: "Custom data, since version 2."}

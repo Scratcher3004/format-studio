@@ -1,0 +1,2 @@
+alias: HeightmapStream
+type: {bits: HeightmapBits, fill: 0xb4, always: true, check: strict}

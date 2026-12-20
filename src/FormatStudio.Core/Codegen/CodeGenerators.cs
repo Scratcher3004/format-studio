@@ -1,5 +1,6 @@
 using FormatStudio.Codegen.C;
 using FormatStudio.Codegen.CSharp;
+using FormatStudio.Codegen.Docs;
 using FormatStudio.Codegen.Java;
 using FormatStudio.Codegen.Memory;
 using FormatStudio.Model;
@@ -22,6 +23,7 @@ public sealed class CodeGenerators
         new CGenerator(),
         new JavaMemoryGenerator(),
         new GlslGenerator(),
+        new MarkdownGenerator(),
     ]);
 
     public static bool IsBuiltIn(string name) => BuiltIn.Find(name) != null;

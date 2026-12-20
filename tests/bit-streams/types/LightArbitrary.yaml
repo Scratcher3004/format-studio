@@ -1,0 +1,4 @@
+struct: LightArbitrary
+fields:
+  - {name: count, type: {bitvar: 3}, min: 1}
+  - {name: nibbles, type: {array: {uint: 4}, length: count}}

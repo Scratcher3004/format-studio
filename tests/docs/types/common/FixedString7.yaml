@@ -1,0 +1,4 @@
+alias: FixedString7
+doc: >
+  8 bytes. A length byte (0 to 7), that many ASCII characters, then zero padding. The padding is not checked when reading.
+type: {sized: {string: ascii, length: u8, max: 7}, length: 8, fill: zero, check: ignore}

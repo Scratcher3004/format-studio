@@ -1,0 +1,3 @@
+alias: PadUint0
+doc: uint 0 reads nothing.
+type: {bits: {uint: 0}, fill: 0xb4, always: true, check: strict}

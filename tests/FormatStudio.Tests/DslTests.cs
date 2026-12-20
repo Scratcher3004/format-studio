@@ -25,6 +25,11 @@ public class DslTests
     [Theory]
     [InlineData("u8", "u8")]
     [InlineData("u16be", "u16be")]
+    [InlineData("u24", "u24")]
+    [InlineData("i24le", "i24le")]
+    [InlineData("u40be", "u40be")]
+    [InlineData("i40", "i40")]
+    [InlineData("u24[u40le]", "u24[u40le]")]
     [InlineData("varuint32", "varuint32")]
     [InlineData("Foo", "Foo")]
     [InlineData("Foo[]", "Foo[]")]
@@ -59,6 +64,34 @@ public class DslTests
         Assert.Equal(new PrimitiveRef(PrimitiveKind.U32, Endian.Big), TypeExpressions.Parse("u32be"));
         Assert.Throws<System.FormatException>(() => TypeExpressions.Parse("u8be"));
         Assert.Throws<System.FormatException>(() => TypeExpressions.Parse("Foo[[]"));
+    }
+
+    [Fact]
+    public void OddWidthIntegerTypes()
+    {
+        Assert.Equal(new PrimitiveRef(PrimitiveKind.U24), TypeExpressions.Parse("u24"));
+        Assert.Equal(new PrimitiveRef(PrimitiveKind.I24, Endian.Big), TypeExpressions.Parse("i24be"));
+        Assert.Equal(new PrimitiveRef(PrimitiveKind.U40, Endian.Little), TypeExpressions.Parse("u40le"));
+        Assert.Equal(new PrimitiveRef(PrimitiveKind.I40), TypeExpressions.Parse("i40"));
+        Assert.Equal(new NamedRef("u24x"), TypeExpressions.Parse("u24x"));
+        Assert.Equal(new StringRef(StringEncoding.Utf8, new LengthSpec(LengthKind.Prefix, new PrimitiveRef(PrimitiveKind.U24, Endian.Big))),
+            DslReader.ReadType("{string: utf8, length: u24be}"));
+        Assert.Equal(new FixedPointRef(new PrimitiveRef(PrimitiveKind.I40), 8), DslReader.ReadType("{fixed: i40, fraction: 8}"));
+        Assert.Equal(new NamedRef("Mode", new PrimitiveRef(PrimitiveKind.U24, Endian.Little)), DslReader.ReadType("{type: Mode, as: u24le}"));
+    }
+
+    [Fact]
+    public void OddWidthIntegerDefinitionsAreStable()
+    {
+        AssertStable(Read("enum: Id\ntype: u24be\nvalues:\n  a: 1\n"));
+        AssertStable(Read("bitfield: Wide\ntype: i40le\nfields:\n  - {name: a, bits: 40}\n"));
+        AssertStable(Read("struct: S\nfields:\n  - a: u24\n  - b: i40be\n  - {name: c, type: {string: utf8, length: u24le}}\n"));
+        foreach (var yaml in new[] { "bitfield: TooWide\ntype: u24\nfields:\n  - {name: a, bits: 25}\n", "bitfield: TooWide\ntype: i40\nfields:\n  - {name: a, bits: 41}\n" })
+        {
+            var diagnostics = new DiagnosticBag();
+            Assert.Null(DslReader.Read(yaml, "test.yaml", diagnostics));
+            Assert.Contains("only has", string.Join("\n", diagnostics));
+        }
     }
 
     [Fact]
@@ -321,6 +354,37 @@ public class DslTests
         Assert.Contains(project.Diagnostics, d => d.Severity == Severity.Error && d.Message.Contains("Unknown type 'Missing'"));
     }
 
+    [Theory]
+    [InlineData("foo(a)", "Unknown function 'foo'")]
+    [InlineData("a + Len(a)", "Unknown function 'Len'")]
+    [InlineData("bitlen()", "bitlen takes 1 argument")]
+    [InlineData("bitlen(a, a)", "bitlen takes 1 argument")]
+    [InlineData("len(a, a)", "len takes 1 argument")]
+    [InlineData("bytelen()", "bytelen takes 1 argument")]
+    [InlineData("tagof(a, a)", "tagof takes 1 argument")]
+    [InlineData("min(a)", "min needs at least 2 arguments")]
+    [InlineData("max()", "max needs at least 2 arguments")]
+    [InlineData("1 + max(min(a), 2)", "min needs at least 2 arguments")]
+    [InlineData("sizeof(nothing)", "uses 'nothing', which is not an earlier field")]
+    [InlineData("crc32(2 * a)", "crc32() takes the names of fields, not '(2 * a)'")]
+    [InlineData("sizeof()", "sizeof needs at least 1 argument")]
+    public void ValidatorChecksFunctionNamesAndArity(string expression, string message)
+    {
+        var project = FormatProject.InMemory([Read($"struct: S\nfields:\n  - a: u8\n  - {{name: b, type: u8, computed: \"{expression}\"}}\n")]);
+        Validation.Validator.Validate(project);
+        Assert.Contains(project.Diagnostics, d => d.Severity == Severity.Error && d.Message.Contains(message));
+    }
+
+    [Fact]
+    public void ValidatorAcceptsTheExpressionFunctions()
+    {
+        var project = FormatProject.InMemory([Read("struct: S\nfields:\n  - a: u8\n  - {name: items, type: \"u8[min(a, 3)]\"}\n" +
+                                                   "  - {name: b, type: u8, if: \"bitlen(a) > 2\"}\n" +
+                                                   "  - {name: c, type: u8, computed: \"max(min(a, 7), 1, len(items)) + bitlen(a - 1) + bytelen(\\\"x\\\")\"}\n")]);
+        Validation.Validator.Validate(project);
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+    }
+
     [Fact]
     public void ValidatorChecksExpressionsAndTags()
     {
@@ -393,5 +457,66 @@ public class DslTests
         Assert.Contains(errors, e => e.Contains("Case c needs a string tag"));
         Assert.Contains(errors, e => e.Contains("needs an enum or a string tag type"));
         Assert.Equal(5, errors.Count);
+    }
+
+    [Theory]
+    [InlineData("u24")]
+    [InlineData("i40")]
+    [InlineData("u16")]
+    public void DefinitionsNamedLikeAPrimitiveAreHiddenByItAndWarnedAbout(string name)
+    {
+        var project = FormatProject.InMemory([
+            Read($"struct: {name}\nfields:\n  - a: u8\n"),
+            Read("struct: S\nfields:\n  - x: " + name + "\n"),
+        ]);
+        Validation.Validator.Validate(project);
+        Assert.False(project.Diagnostics.HasErrors, string.Join("\n", project.Diagnostics));
+        Assert.Single(project.Diagnostics, d => d.Severity == Severity.Warning && d.Message.Contains($"{name} is the name of a primitive type"));
+        Assert.Equal(new PrimitiveRef(Primitives.TryParse(name, out var primitive) ? primitive.Kind : throw new InvalidOperationException()),
+            ((StructDef)project.Types["S"]).Fields[0].Type);
+    }
+
+    [Fact]
+    public void ABitfieldMemberKeepsItsTitleAndDocThroughTheDsl()
+    {
+        const string yaml = """
+            bitfield: Flags
+            type: u8
+            fields:
+              - {name: open, bits: 1, type: bool, title: Is open, doc: "Whether the door is open."}
+              - {name: titled, bits: 2, title: Only a title}
+              - {name: plain, bits: 3}
+            """;
+        var diagnostics = new DiagnosticBag();
+        var read = (BitfieldDef)DslReader.Read(yaml, "Flags.yaml", diagnostics)!;
+        Assert.Empty(diagnostics);
+        Assert.Equal(["Is open", "Only a title", null], read.Members.Select(m => m.Title));
+        Assert.Equal(["Whether the door is open.", null, null], read.Members.Select(m => m.Doc));
+
+        var written = DslWriter.Write(read);
+        Assert.Contains("title: Is open", written);
+        Assert.Contains("title: Only a title", written);
+        var again = (BitfieldDef)DslReader.Read(written, "Flags.yaml", diagnostics)!;
+        Assert.Empty(diagnostics);
+        Assert.Equal(read.Members.Select(m => (m.Name, m.Bits, m.Title, m.Doc)), again.Members.Select(m => (m.Name, m.Bits, m.Title, m.Doc)));
+        Assert.Equal(written, DslWriter.Write(again));
+        // A member without title and doc stays in the short form.
+        Assert.Contains("- plain: 3", written);
+    }
+
+    [Theory]
+    [InlineData("0xffffffffffffffff", NumberBase.Hex, "0xFFFFFFFFFFFFFFFF")]
+    [InlineData("0x89504e470d0a1a0a", NumberBase.Hex, "0x89504E470D0A1A0A")]
+    [InlineData("0b1111111111111111111111111111111111111111111111111111111111111111", NumberBase.Binary, "0b1111111111111111111111111111111111111111111111111111111111111111")]
+    [InlineData("18446744073709551615", NumberBase.Decimal, "18446744073709551615")]
+    [InlineData("0xff", NumberBase.Hex, "0xFF")]
+    public void AConstAboveTheLongRangeKeepsItsBaseThroughTheDsl(string written, NumberBase numberBase, string expected)
+    {
+        var structDef = (StructDef)Read($"struct: S\nfields:\n  - {{name: m, type: u64, const: {written}}}\n");
+        var field = structDef.Fields[0];
+        Assert.Equal(numberBase, field.ConstBase);
+        Assert.Contains($"const: {expected}", DslWriter.Write(structDef));
+        AssertStable(structDef);
+        Assert.Equal(numberBase, ((StructDef)Read(DslWriter.Write(structDef))).Fields[0].ConstBase);
     }
 }

@@ -1,0 +1,5 @@
+struct: RleWarnRegion
+params: {cells: u32, width: u8}
+doc: Padding that isn't the pattern is a warning, not an error.
+fields:
+  - {name: runs, type: {bits: "RleRuns(cells, width)", fill: 0xb4, always: true, check: warn}}

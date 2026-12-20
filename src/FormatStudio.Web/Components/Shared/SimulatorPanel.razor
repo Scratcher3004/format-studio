@@ -206,7 +206,7 @@
             await PublishJson();
             await Encode();
         }
-        catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException)
+        catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException or NoRandomValueException)
         {
             Show(e.Message, MudBlazor.Severity.Error);
         }

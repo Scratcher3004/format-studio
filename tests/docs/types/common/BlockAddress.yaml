@@ -1,0 +1,3 @@
+alias: BlockAddress
+doc: A 40 bit block number (512 byte blocks), written as one byte (the most significant), then four bytes. 0 means none.
+type: u40

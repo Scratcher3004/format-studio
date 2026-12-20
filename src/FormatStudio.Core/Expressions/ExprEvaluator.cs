@@ -9,6 +9,19 @@ public interface IExprScope
     bool TryGet(string name, out object? value);
 }
 
+/// <summary>
+/// A scope that can tell how fields are encoded: the struct of a <c>computed</c> field, for <c>sizeof</c> and <c>crc32</c>. Absent
+/// fields (a false <c>if</c>) have no bytes; the field being calculated counts with its fixed size.
+/// </summary>
+public interface IEncodedBytesScope
+{
+    /// <summary>The number of bytes the fields are encoded as, in the given order.</summary>
+    long EncodedSize(IReadOnlyList<string> fields);
+
+    /// <summary>The bytes the fields are encoded as, one after the other.</summary>
+    byte[] EncodedBytes(IReadOnlyList<string> fields);
+}
+
 /// <summary>A variant value during evaluation, so that <c>tagof(x)</c> works.</summary>
 /// <param name="Tag">A decimal, or a string for string tags.</param>
 public sealed record VariantValue(object Tag, string Case, object? Value);
@@ -69,8 +82,10 @@ public sealed class ExprEvaluator(Func<string, string, decimal?> enumLookup)
 
     private object? Call(CallExpr call, IExprScope scope)
     {
+        if (ExprFunctions.Check(call.Function, call.Arguments.Count) is { } problem) throw new ExprException(problem);
+        if (ExprFunctions.TakesFields(call.Function)) return Encoded(call, scope);
         var arguments = call.Arguments.Select(a => Evaluate(a, scope)).ToList();
-        if (arguments.Count != 1) throw new ExprException($"{call.Function}() takes one argument");
+        if (call.Function is "min" or "max") return MinMax(call.Function == "min", arguments);
         var argument = arguments[0];
         return call.Function switch
         {
@@ -89,8 +104,39 @@ public sealed class ExprEvaluator(Func<string, string, decimal?> enumLookup)
                 _ => throw new ExprException($"bytelen() of a {Describe(argument)}"),
             },
             "tagof" => argument is VariantValue variant ? variant.Tag : throw new ExprException($"tagof() of a {Describe(argument)}"),
+            "bitlen" => BitLength(argument),
             _ => throw new ExprException($"Unknown function {call.Function}()"),
         };
+    }
+
+    /// <summary><c>sizeof(a, b)</c> and <c>crc32(a, b)</c>: the arguments are names of fields, not values.</summary>
+    private static object Encoded(CallExpr call, IExprScope scope)
+    {
+        var fields = call.Arguments.Select(a => a is NameExpr name ? name.Name : throw new ExprException($"{call.Function}() takes names of fields, not {a}")).ToList();
+        if (scope is not IEncodedBytesScope bytes) throw new ExprException($"{call.Function}() needs the fields of a struct that is encoded");
+        return call.Function == "sizeof" ? (decimal)bytes.EncodedSize(fields) : (decimal)Crc32.Compute(bytes.EncodedBytes(fields));
+    }
+
+    private static object MinMax(bool minimum, List<object?> arguments)
+    {
+        if (arguments.Any(a => a is double))
+        {
+            var doubles = arguments.Select(ToDouble);
+            return minimum ? doubles.Min() : doubles.Max();
+        }
+
+        var numbers = arguments.Select(ToNumber);
+        return minimum ? numbers.Min() : numbers.Max();
+    }
+
+    /// <summary>The number of bits of a non-negative integer: 0 for 0, 8 for 255, 9 for 256.</summary>
+    private static decimal BitLength(object? argument)
+    {
+        var value = ToNumber(argument);
+        if (value != decimal.Truncate(value)) throw new ExprException($"bitlen() of {value}, which is not an integer");
+        if (value < 0) throw new ExprException($"bitlen() of {value}, which is negative");
+        if (value > ulong.MaxValue) throw new ExprException($"bitlen() of {value}, which doesn't fit 64 bits");
+        return 64 - System.Numerics.BitOperations.LeadingZeroCount((ulong)value);
     }
 
     private static object? Unary(string op, object? operand) => op switch

@@ -23,6 +23,9 @@ dotnet run --project src/FormatStudio.Cli -- <command> --project <file|folder> .
 | `test [--filter ...] [--tag ...] [--format text\|json\|junit] [--update] [--target ...]` | Run the project's test cases (see [testing](testing.md)); `--update` writes what failed cases give into their files; `--target` runs them against generated C#, Java or C too; `samples` is an alias |
 | `import <importer> [options] [--dry-run]` | Run an importer (see [importers](importers.md)) |
 | `generate [target] [--dry-run] [--check]` | Run the codegen targets, or check that their output is up to date (see [code generation](codegen.md)) |
+| `docs [target] [--dry-run] [--check] [--no-clean]` | Write the documents of the `markdown` targets: layout tables composed with your own text, or check that they are up to date (see [documentation](docs.md)) |
+| `docs list [target]` | List the documents, the definitions in each and those that are in none |
+| `docs verify [types] [--iterations n] [--seed s]` | Check the offsets and sizes of the layout tables against the simulator with random values |
 | `generators [--verbose]` | List the code generators and their options: built-in, and those the project and its libraries declare |
 
 ## Web UI
@@ -49,7 +52,7 @@ long as the project is in the recent list or the workspace. The project name in 
 
 Type browser with filter; per type: structure table, simulator (JSON ⇄ hex with an annotated hex view and value
 tree, random values, round trip), editor (imported files are saved as overrides), generated code for any target or
-language, references. Also pages for identify, round-trip fuzzing over all types, code generation (add, edit and
+language (the `markdown` generator shows the [layout table](docs.md) of the type there), references. Also pages for identify, round-trip fuzzing over all types, code generation (add, edit and
 remove targets, preview and write), imports (dry run and report), new definitions and the project's settings.
 
 The start page's New form creates projects and libraries (kind, version and the defaults a library takes from the
@@ -64,8 +67,8 @@ The editor of new and existing definitions has two views of the same YAML, switc
 - **Builder** (the default): forms for every kind. Packets and structs get a field list (add, duplicate, reorder,
   remove) where each field opens to a type builder (primitives with byte order, references with `as`/`tag`,
   strings, bytes, arrays (also ending on a condition, `until`), optionals, maps, sized values, fixed point, NBT, all with their lengths, or a type typed
-  as text) and the field options (`const`, `computed`, `if`, `default`, `min`/`max`, `minLength`/`maxLength`,
-  `pattern`, `minItems`/`maxItems`, `title`, `doc`). Packet ids, enum values, numeric variant tags and integer
+  as text) and the field options (`const`, `computed`, `verify` (`warn` or `strict`, only with `computed`), `if`, `default`,
+  `min`/`max`, `minLength`/`maxLength`, `pattern`, `minItems`/`maxItems`, `title`, `doc`). Packet ids, enum values, numeric variant tags and integer
   `const`/`default`/`min`/`max` have a dec/hex/bin toggle at the end of the input; typing `0x..` or `0b..` switches
   as well. The choice is stored in the YAML as the form of the number. Changes in the builder rewrite the YAML, which
   drops comments.

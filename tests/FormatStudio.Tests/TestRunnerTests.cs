@@ -119,6 +119,39 @@ public class TestRunnerTests
     }
 
     [Fact]
+    public void CasesCanGiveConstantArgumentsToStructsWithParameters()
+    {
+        var directory = TestPaths.NewTempDirectory();
+        ProjectTemplate.Create(directory, "test");
+        File.WriteAllText(Path.Combine(directory, "types", "Sized.yaml"), """
+            struct: Sized
+            params: {count: u8, wide: bool}
+            fields:
+              - {name: items, type: "u8[count]"}
+              - {name: extra, type: u16, if: wide}
+            """);
+        File.WriteAllText(Path.Combine(directory, "tests", "tests.yaml"), """
+            - name: with-arguments
+              type: Sized(2, true)
+              value: {items: [1, 2], extra: 3}
+              hex: 01 02 03 00
+            - name: wrong-count
+              type: Sized(2)
+              hex: 01 02
+            - name: not-a-constant
+              type: Sized(size, true)
+              hex: 01 02
+            """);
+        var project = FormatProject.Load(directory);
+        var errors = project.Diagnostics.Where(d => d.Severity == Severity.Error).Select(d => d.Message).ToList();
+
+        Assert.Contains(errors, e => e.Contains("takes 2 argument(s)"));
+        Assert.Contains(errors, e => e.Contains("size"));
+        Assert.DoesNotContain(errors, e => e.Contains("can only be used in a struct field"));
+        Assert.True(Result(project, "with-arguments").Passed, Result(project, "with-arguments").Summary);
+    }
+
+    [Fact]
     public void YamlErrorsHaveALine()
     {
         var project = Project("- name: a\n  type: Point\n  hex: [01\n");

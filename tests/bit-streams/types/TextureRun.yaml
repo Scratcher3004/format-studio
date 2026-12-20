@@ -1,0 +1,7 @@
+struct: TextureRun
+weight: count
+fields:
+  - {name: control, type: TextureRunControl}
+  - {name: high, type: varuint32, if: control.extended}
+  - {name: count, type: u32, computed: "control.extended ? (high << 6) | control.low : control.low", virtual: true}
+  - {name: values, type: {array: u16, length: count}, if: control.data, doc: "Raw half-float bits (u16, not f16) so the bytes stay exact."}

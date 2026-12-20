@@ -47,6 +47,24 @@ public class CodecTests
     [InlineData("u16", "4660", "3412")]
     [InlineData("u16be", "4660", "1234")]
     [InlineData("i32", "-2", "feffffff")]
+    [InlineData("u24", "66051", "030201")]
+    [InlineData("u24be", "66051", "010203")]
+    [InlineData("u24", "16777215", "ffffff")]
+    [InlineData("u24le", "0", "000000")]
+    [InlineData("i24be", "-1", "ffffff")]
+    [InlineData("i24be", "-8388608", "800000")]
+    [InlineData("i24be", "8388607", "7fffff")]
+    [InlineData("i24", "-8388608", "000080")]
+    [InlineData("i24le", "-2", "feffff")]
+    [InlineData("u40be", "4294967304", "0100000008")]
+    [InlineData("u40le", "4294967304", "0800000001")]
+    [InlineData("u40", "1099511627775", "ffffffffff")]
+    [InlineData("i40be", "-1", "ffffffffff")]
+    [InlineData("i40be", "-549755813888", "8000000000")]
+    [InlineData("i40le", "-549755813888", "0000000080")]
+    [InlineData("i40", "549755813887", "ffffffff7f")]
+    [InlineData("i40be", "-2", "fffffffffe")]
+    [InlineData("u24[2]", "[1,2]", "010000020000")]
     [InlineData("f16", "1.5", "003e")]
     [InlineData("f16be", "-2", "c000")]
     [InlineData("f16", "65504", "ff7b")]
@@ -315,6 +333,111 @@ public class CodecTests
         Assert.Contains("4294967295", hugeCount.Diagnostics[0].Message);
     }
 
+    [Theory]
+    [InlineData("u24", "16777216")]
+    [InlineData("u24", "-1")]
+    [InlineData("i24", "8388608")]
+    [InlineData("i24", "-8388609")]
+    [InlineData("u40", "1099511627776")]
+    [InlineData("u40", "-1")]
+    [InlineData("i40", "549755813888")]
+    [InlineData("i40", "-549755813889")]
+    [InlineData("i40be", "549755813888")]
+    public void RejectsOddWidthIntegersOutOfRange(string type, string json)
+    {
+        var codec = new Codec(Project(Endian.Little));
+        var result = codec.Encode(type, JsonNode.Parse(json));
+        Assert.False(result.Success);
+        Assert.Contains("doesn't fit " + type[..3], string.Join("\n", result.Diagnostics));
+    }
+
+    [Theory]
+    [InlineData("u24", "0102")]
+    [InlineData("i24be", "01")]
+    [InlineData("u40", "01020304")]
+    [InlineData("i40le", "")]
+    public void RejectsTruncatedOddWidthIntegers(string type, string hex)
+    {
+        Assert.False(new Codec(Project(Endian.Little)).Decode(type, Hex.Parse(hex)).Success);
+    }
+
+    [Fact]
+    public void OddWidthIntegersFollowTheProjectEndian()
+    {
+        var project = Project(Endian.Big,
+            "struct: Mixed\nfields:\n  - a: u24\n  - b: i24le\n  - c: u40\n  - d: i40le\n");
+        const string json = """{"a":66051,"b":-2,"c":4294967304,"d":-2}""";
+        const string hex = "010203feffff0100000008feffffffff";
+        Assert.Equal(hex, Encode(project, "Mixed", json));
+        Assert.True(JsonValues.DeepEquals(JsonNode.Parse(json), Decode(project, "Mixed", hex)));
+    }
+
+    [Fact]
+    public void OddWidthIntegersAsEnumsBitfieldsPrefixesAndFixedPoint()
+    {
+        var project = Project(Endian.Little,
+            "enum: Id\ntype: u24\nvalues:\n  low: 1\n  high: 16777215\n",
+            "enum: Tiny\ntype: u8\nvalues:\n  a: 1\n  b: 2\n",
+            "bitfield: Wide\ntype: u40be\nfields:\n  - {name: top, bits: 8}\n  - {name: middle, bits: 24, signed: true}\n  - {name: low, bits: 8}\n",
+            "bitfield: Signed\ntype: i24\nfields:\n  - {name: flag, bits: 1, type: bool}\n  - {name: rest, bits: 23}\n",
+            """
+            struct: Holder
+            fields:
+              - id: Id
+              - {name: tiny, type: {type: Tiny, as: u24be}}
+              - wide: Wide
+              - signed: Signed
+              - {name: text, type: {string: utf8, length: u24}}
+              - {name: items, type: "u8[i24]"}
+              - {name: blob, type: {bytes: 3}}
+              - {name: pos, type: {fixed: i40, fraction: 8}}
+              - {name: fixedItems, type: "u24[u40be]"}
+            """);
+        const string json = """
+            {"id":"high","tiny":"b","wide":{"top":18,"middle":-3,"low":255},"signed":{"flag":true,"rest":5},
+             "text":"hi","items":[7,8],"blob":"0a0b0c","pos":1.5,"fixedItems":[9]}
+            """;
+        const string hex = "ffffff" + "000002" + "12fffffdff" + "050080" + "020000" + "6869" + "020000" + "0708" + "0a0b0c" + "8001000000" + "0000000001" + "090000";
+        Assert.Equal(hex, Encode(project, "Holder", json));
+        Assert.True(JsonValues.DeepEquals(JsonNode.Parse(json), Decode(project, "Holder", hex)));
+    }
+
+    [Fact]
+    public void EveryPrimitiveKindHasABitCountSizeAndRange()
+    {
+        foreach (var kind in Enum.GetValues<PrimitiveKind>())
+        {
+            Assert.True(Model.Primitives.Bits(kind) > 0, kind.ToString());
+            Assert.True(Model.Primitives.MinWireSize(kind) > 0, kind.ToString());
+            var (min, max) = Model.Primitives.Range(kind);
+            Assert.True(min <= max, kind.ToString());
+            Assert.True(Model.Primitives.TryParse(Model.Primitives.Name(kind), out var parsed) && parsed.Kind == kind, kind.ToString());
+            if (Model.Primitives.HasEndian(kind))
+            {
+                Assert.True(Model.Primitives.TryParse(Model.Primitives.Name(kind) + "le", out var little) && little.Endian == Endian.Little, kind.ToString());
+                Assert.True(Model.Primitives.TryParse(Model.Primitives.Name(kind) + "be", out var big) && big.Endian == Endian.Big, kind.ToString());
+            }
+            else
+            {
+                Assert.False(Model.Primitives.TryParse(Model.Primitives.Name(kind) + "be", out _), kind.ToString());
+            }
+
+            if (Model.Primitives.IsVariable(kind)) Assert.Equal(1, Model.Primitives.MinWireSize(kind));
+            else if (Model.Primitives.IsInteger(kind)) Assert.True(Model.Primitives.Bits(kind) <= 8 * Model.Primitives.MinWireSize(kind), kind.ToString());
+        }
+
+        var odd = new[] { PrimitiveKind.U24, PrimitiveKind.I24, PrimitiveKind.U40, PrimitiveKind.I40 };
+        Assert.Equal([3, 3, 5, 5], odd.Select(Model.Primitives.MinWireSize));
+        Assert.Equal([24, 24, 40, 40], odd.Select(Model.Primitives.Bits));
+        Assert.Equal([false, true, false, true], odd.Select(Model.Primitives.IsSigned));
+        Assert.All(odd, kind => Assert.True(Model.Primitives.IsInteger(kind) && Model.Primitives.HasEndian(kind) && !Model.Primitives.IsVariable(kind)));
+        Assert.Equal((-549755813888m, 549755813887m), Model.Primitives.Range(PrimitiveKind.I40));
+        Assert.Equal((0m, 16777215m), Model.Primitives.Range(PrimitiveKind.U24));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.Primitives.Bits((PrimitiveKind)999));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.Primitives.MinWireSize((PrimitiveKind)999));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Model.Primitives.Range((PrimitiveKind)999));
+    }
+
     [Fact]
     public void StructWithComputedCountAndConditions()
     {
@@ -490,6 +613,91 @@ public class CodecTests
         Assert.Throws<ExprException>(() => Expr.Parse("x +"));
         Assert.Throws<ExprException>(() => evaluator.Evaluate(Expr.Parse("unknown"), scope));
         Assert.Equal(["x", "items"], Expr.Parse("x + len(items) + Mode::b").Names());
+        Assert.Equal(7m, evaluator.Evaluate(Expr.Parse("max(x, 7) + min(len(s), 0)"), scope));
+        Assert.Equal(["max", "len", "bitlen"], Expr.Parse("max(len(s), 1) + bitlen(x)").Calls().Select(c => c.Function));
+    }
+
+    [Theory]
+    [InlineData("bitlen(0)", 0)]
+    [InlineData("bitlen(1)", 1)]
+    [InlineData("bitlen(255)", 8)]
+    [InlineData("bitlen(256)", 9)]
+    [InlineData("bitlen(4095)", 12)]
+    [InlineData("bitlen(4096)", 13)]
+    [InlineData("bitlen(18446744073709551615)", 64)]
+    [InlineData("max(1, 5, 3)", 5)]
+    [InlineData("max(-4, -9)", -4)]
+    [InlineData("min(2, -1)", -1)]
+    [InlineData("min(9, 4, 7, 6)", 4)]
+    [InlineData("min(len(items), 2)", 2)]
+    [InlineData("max(x, len(items)) + min(x, 100)", 12)]
+    [InlineData("bitlen(max(x, 300))", 9)]
+    [InlineData("min(flag, 3)", 1)]
+    [InlineData("bitlen(len(items))", 2)]
+    public void FunctionsEvaluate(string expression, int expected)
+    {
+        var evaluator = new ExprEvaluator((_, _) => null);
+        var scope = new Scope(new() { ["x"] = 6m, ["flag"] = true, ["items"] = new List<object?> { 1m, 2m, 3m } });
+        Assert.Equal((decimal)expected, evaluator.Evaluate(Expr.Parse(expression), scope));
+    }
+
+    [Fact]
+    public void FunctionsOfFloatsEvaluateAsFloats()
+    {
+        var evaluator = new ExprEvaluator((_, _) => null);
+        var scope = new Scope([]);
+        Assert.Equal(1.5, evaluator.Evaluate(Expr.Parse("min(2, 1.5)"), scope));
+        Assert.Equal(3.0, evaluator.Evaluate(Expr.Parse("max(3, 1.5, 2)"), scope));
+    }
+
+    /// <summary>The bit width of a palette index, as MCCS writes it: <c>ceillog2(n)</c> is <c>bitlen(n - 1)</c>.</summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 1)]
+    [InlineData(3, 2)]
+    [InlineData(4, 2)]
+    [InlineData(5, 3)]
+    [InlineData(8, 3)]
+    [InlineData(9, 4)]
+    [InlineData(16, 4)]
+    [InlineData(17, 5)]
+    [InlineData(32, 5)]
+    [InlineData(33, 6)]
+    public void CeilLogTwoIsBitLengthOfOneLess(int size, int expected)
+    {
+        var evaluator = new ExprEvaluator((_, _) => null);
+        Assert.Equal((decimal)expected, evaluator.Evaluate(Expr.Parse("bitlen(n - 1)"), new Scope(new() { ["n"] = (decimal)size })));
+    }
+
+    [Theory]
+    [InlineData("bitlen(-1)", "negative")]
+    [InlineData("bitlen(0 - 5)", "negative")]
+    [InlineData("bitlen(1.5)", "not an integer")]
+    [InlineData("bitlen(18446744073709551616)", "64 bits")]
+    [InlineData("bitlen()", "takes 1 argument")]
+    [InlineData("bitlen(1, 2)", "takes 1 argument")]
+    [InlineData("min(1)", "needs at least 2 arguments")]
+    [InlineData("max()", "needs at least 2 arguments")]
+    [InlineData("len(1, 2)", "takes 1 argument")]
+    [InlineData("tagof()", "takes 1 argument")]
+    [InlineData("foo(1)", "Unknown function 'foo'")]
+    [InlineData("sizeof(x)", "needs the fields of a struct")]
+    [InlineData("crc32(x)", "needs the fields of a struct")]
+    [InlineData("sizeof(1)", "takes names of fields")]
+    [InlineData("crc32(x + 1)", "takes names of fields")]
+    public void WrongFunctionCallsAreErrors(string expression, string message)
+    {
+        var evaluator = new ExprEvaluator((_, _) => null);
+        var exception = Assert.Throws<ExprException>(() => evaluator.Evaluate(Expr.Parse(expression), new Scope(new() { ["x"] = 1m })));
+        Assert.Contains(message, exception.Message);
+    }
+
+    [Fact]
+    public void FunctionsInStructsEncodeAndDecode()
+    {
+        var project = Project(Endian.Little, "struct: S\nfields:\n  - n: u8\n  - {name: width, type: u8, computed: \"bitlen(max(n, 1) - 1)\"}\n" +
+                              "  - {name: items, type: \"u8[min(n, 2)]\"}\n");
+        Assert.Equal("09040a0b", Encode(project, "S", """{"n": 9, "items": [10, 11]}"""));
     }
 
     private sealed class Scope(Dictionary<string, object?> values) : IExprScope

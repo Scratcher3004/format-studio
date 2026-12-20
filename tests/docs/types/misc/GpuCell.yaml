@@ -1,0 +1,9 @@
+struct: GpuCell
+doc: A fixed little endian record as a GPU buffer holds it.
+fields:
+  - {name: index, type: u32le}
+  - {name: weight, type: f32le}
+  - {name: flags, type: u16le}
+  - {name: kind, type: u8}
+  - {name: spare, type: "bytes[1]"}
+  - {name: corners, type: "f32le[4]"}

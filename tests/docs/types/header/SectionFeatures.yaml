@@ -1,0 +1,7 @@
+bitfield: SectionFeatures
+doc: The feature flags of a section file, one big endian int.
+type: u32
+lsbFirst: true
+fields:
+  - {name: swapTable, bits: 1, type: bool, title: Swap table, doc: "The file has swap tables."}
+  - {name: reserved, bits: 31}

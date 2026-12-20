@@ -566,6 +566,7 @@ public sealed class FormatProject
         MapRef map => map with { Key = Normalize(map.Key), Value = Normalize(map.Value) },
         OptionalRef optional => new OptionalRef(Normalize(optional.Inner)),
         SizedRef sized => sized with { Inner = Normalize(sized.Inner) },
+        BitRegionRef region => region with { Inner = Normalize(region.Inner) },
         NativeRef native when Natives.Find(native.Name) == null && Find(native.Name) is StructDef => new NamedRef(native.Name, Args: native.Args),
         NativeRef native => WithTypes(native),
         _ => type,
@@ -615,7 +616,10 @@ public sealed class FormatProject
     /// A copy of the project with <paramref name="definition"/> added, or replacing the one with its name, e.g. to decode
     /// with a definition that is still being edited. The definitions themselves are shared, not copied.
     /// </summary>
-    public FormatProject With(TypeDef definition)
+    public FormatProject With(TypeDef definition) => With([definition]);
+
+    /// <summary>A copy of the project with the <paramref name="definitions"/> added, or replacing those with their names; see <see cref="With(TypeDef)"/>.</summary>
+    public FormatProject With(IEnumerable<TypeDef> definitions)
     {
         var copy = new FormatProject(Settings, Directory, FilePath) { Sandbox = Sandbox, Natives = Natives, Generators = Generators, Plugins = Plugins };
         copy.DeclaredNatives.AddRange(DeclaredNatives);
@@ -625,7 +629,7 @@ public sealed class FormatProject
         foreach (var type in _types.Values) copy.Add(type);
         foreach (var module in _modules.Values) copy.AddModule(module);
         foreach (var (alias, module) in _dependencies) copy.AddModule(module, alias);
-        copy.Add(definition);
+        foreach (var definition in definitions) copy.Add(definition);
         return copy;
     }
 
@@ -673,6 +677,54 @@ public sealed class FormatProject
         }
 
         throw new FormatDefinitionException($"Alias cycle at {type}");
+    }
+
+    /// <summary>
+    /// The number of bytes every value of the type takes on the wire, or null when it varies (variable-length integers, strings,
+    /// lists, optional and conditional values, variants, native types, align fields). A struct is as big as its fields on the wire
+    /// (virtual fields aren't).
+    /// </summary>
+    public long? FixedWireSize(TypeRef type) => FixedWireSize(type, 0);
+
+    private long? FixedWireSize(TypeRef type, int depth)
+    {
+        if (depth > 32) return null;
+        switch (Unalias(type))
+        {
+            case PrimitiveRef primitive:
+                return Primitives.IsVariable(primitive.Kind) ? null : Primitives.MinWireSize(primitive.Kind);
+            case FixedPointRef fixedPoint:
+                return FixedWireSize(fixedPoint.Base, depth + 1);
+            case BytesRef { Length.Kind: LengthKind.Fixed } bytes:
+                return bytes.Length.Fixed;
+            case ArrayRef { Length.Kind: LengthKind.Fixed } array:
+                return FixedWireSize(array.Element, depth + 1) * array.Length.Fixed;
+            case SizedRef { Length.Kind: LengthKind.Fixed } sized:
+                return sized.Length.Fixed;
+            case NamedRef named:
+                switch (Find(named.Name))
+                {
+                    case EnumDef enumDef:
+                        return FixedWireSize(named.As ?? enumDef.Type, depth + 1);
+                    case BitfieldDef bitfield:
+                        return FixedWireSize(bitfield.Base, depth + 1);
+                    case StructDef structDef when structDef.Fields.All(f => f.If == null && f.HasValue):
+                        long total = 0;
+                        foreach (var field in structDef.Fields)
+                        {
+                            // A virtual field only holds a calculated value, it is not on the wire.
+                            if (field.Virtual) continue;
+                            if (FixedWireSize(field.Type, depth + 1) is not { } size) return null;
+                            total += size;
+                        }
+
+                        return total;
+                }
+
+                return null;
+            default:
+                return null;
+        }
     }
 
     /// <summary>

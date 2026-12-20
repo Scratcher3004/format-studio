@@ -13,8 +13,16 @@ public enum PrimitiveKind
     I8,
     U16,
     I16,
+    /// <summary>Three bytes, unsigned.</summary>
+    U24,
+    /// <summary>Three bytes, two's complement.</summary>
+    I24,
     U32,
     I32,
+    /// <summary>Five bytes, unsigned.</summary>
+    U40,
+    /// <summary>Five bytes, two's complement.</summary>
+    I40,
     U64,
     I64,
     /// <summary>IEEE 754 half precision.</summary>
@@ -46,8 +54,12 @@ public static class Primitives
         ["i8"] = PrimitiveKind.I8,
         ["u16"] = PrimitiveKind.U16,
         ["i16"] = PrimitiveKind.I16,
+        ["u24"] = PrimitiveKind.U24,
+        ["i24"] = PrimitiveKind.I24,
         ["u32"] = PrimitiveKind.U32,
         ["i32"] = PrimitiveKind.I32,
+        ["u40"] = PrimitiveKind.U40,
+        ["i40"] = PrimitiveKind.I40,
         ["u64"] = PrimitiveKind.U64,
         ["i64"] = PrimitiveKind.I64,
         ["f16"] = PrimitiveKind.F16,
@@ -87,18 +99,19 @@ public static class Primitives
 
     public static string Name(PrimitiveKind kind) => Names.First(pair => pair.Value == kind).Key;
 
-    public static bool HasEndian(PrimitiveKind kind) => kind is PrimitiveKind.U16 or PrimitiveKind.I16 or PrimitiveKind.U32
-        or PrimitiveKind.I32 or PrimitiveKind.U64 or PrimitiveKind.I64 or PrimitiveKind.F16 or PrimitiveKind.F32
-        or PrimitiveKind.F64 or PrimitiveKind.Uuid;
+    public static bool HasEndian(PrimitiveKind kind) => kind is PrimitiveKind.U16 or PrimitiveKind.I16 or PrimitiveKind.U24
+        or PrimitiveKind.I24 or PrimitiveKind.U32 or PrimitiveKind.I32 or PrimitiveKind.U40 or PrimitiveKind.I40
+        or PrimitiveKind.U64 or PrimitiveKind.I64 or PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64
+        or PrimitiveKind.Uuid;
 
     public static bool IsInteger(PrimitiveKind kind) => kind is not (PrimitiveKind.Bool or PrimitiveKind.F16
         or PrimitiveKind.F32 or PrimitiveKind.F64 or PrimitiveKind.Uuid);
 
     public static bool IsFloat(PrimitiveKind kind) => kind is PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64;
 
-    public static bool IsSigned(PrimitiveKind kind) => kind is PrimitiveKind.I8 or PrimitiveKind.I16 or PrimitiveKind.I32
-        or PrimitiveKind.I64 or PrimitiveKind.VarInt32 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag32
-        or PrimitiveKind.ZigZag64;
+    public static bool IsSigned(PrimitiveKind kind) => kind is PrimitiveKind.I8 or PrimitiveKind.I16 or PrimitiveKind.I24
+        or PrimitiveKind.I32 or PrimitiveKind.I40 or PrimitiveKind.I64 or PrimitiveKind.VarInt32 or PrimitiveKind.VarInt64
+        or PrimitiveKind.ZigZag32 or PrimitiveKind.ZigZag64;
 
     public static bool IsVariable(PrimitiveKind kind) => kind is PrimitiveKind.VarUInt32 or PrimitiveKind.VarUInt64
         or PrimitiveKind.VarInt32 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag32 or PrimitiveKind.ZigZag64;
@@ -109,10 +122,14 @@ public static class Primitives
         PrimitiveKind.Bool => 1,
         PrimitiveKind.U8 or PrimitiveKind.I8 => 8,
         PrimitiveKind.U16 or PrimitiveKind.I16 or PrimitiveKind.F16 => 16,
+        PrimitiveKind.U24 or PrimitiveKind.I24 => 24,
         PrimitiveKind.U32 or PrimitiveKind.I32 or PrimitiveKind.F32 or PrimitiveKind.VarUInt32
             or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => 32,
+        PrimitiveKind.U40 or PrimitiveKind.I40 => 40,
+        PrimitiveKind.U64 or PrimitiveKind.I64 or PrimitiveKind.F64 or PrimitiveKind.VarUInt64 or PrimitiveKind.VarInt64
+            or PrimitiveKind.ZigZag64 => 64,
         PrimitiveKind.Uuid => 128,
-        _ => 64,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown primitive kind"),
     };
 
     /// <summary>Fixed wire size, or the minimum size (1) for variable-length integers.</summary>
@@ -120,12 +137,17 @@ public static class Primitives
     {
         PrimitiveKind.Bool or PrimitiveKind.U8 or PrimitiveKind.I8 => 1,
         PrimitiveKind.U16 or PrimitiveKind.I16 or PrimitiveKind.F16 => 2,
+        PrimitiveKind.U24 or PrimitiveKind.I24 => 3,
         PrimitiveKind.U32 or PrimitiveKind.I32 or PrimitiveKind.F32 => 4,
+        PrimitiveKind.U40 or PrimitiveKind.I40 => 5,
         PrimitiveKind.U64 or PrimitiveKind.I64 or PrimitiveKind.F64 => 8,
         PrimitiveKind.Uuid => 16,
-        _ => 1,
+        PrimitiveKind.VarUInt32 or PrimitiveKind.VarUInt64 or PrimitiveKind.VarInt32 or PrimitiveKind.VarInt64
+            or PrimitiveKind.ZigZag32 or PrimitiveKind.ZigZag64 => 1,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown primitive kind"),
     };
 
+    /// <summary>The values a kind can hold. Floats and <c>uuid</c> have no integer range and report the full decimal range.</summary>
     public static (decimal Min, decimal Max) Range(PrimitiveKind kind) => kind switch
     {
         PrimitiveKind.Bool => (0, 1),
@@ -133,11 +155,16 @@ public static class Primitives
         PrimitiveKind.I8 => (sbyte.MinValue, sbyte.MaxValue),
         PrimitiveKind.U16 => (ushort.MinValue, ushort.MaxValue),
         PrimitiveKind.I16 => (short.MinValue, short.MaxValue),
+        PrimitiveKind.U24 => (0, 16777215),
+        PrimitiveKind.I24 => (-8388608, 8388607),
         PrimitiveKind.U32 or PrimitiveKind.VarUInt32 => (uint.MinValue, uint.MaxValue),
         PrimitiveKind.I32 or PrimitiveKind.VarInt32 or PrimitiveKind.ZigZag32 => (int.MinValue, int.MaxValue),
+        PrimitiveKind.U40 => (0, 1099511627775),
+        PrimitiveKind.I40 => (-549755813888, 549755813887),
         PrimitiveKind.U64 or PrimitiveKind.VarUInt64 => (ulong.MinValue, ulong.MaxValue),
         PrimitiveKind.I64 or PrimitiveKind.VarInt64 or PrimitiveKind.ZigZag64 => (long.MinValue, long.MaxValue),
-        _ => (decimal.MinValue, decimal.MaxValue),
+        PrimitiveKind.F16 or PrimitiveKind.F32 or PrimitiveKind.F64 or PrimitiveKind.Uuid => (decimal.MinValue, decimal.MaxValue),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown primitive kind"),
     };
 }
 
@@ -198,6 +225,12 @@ public enum LengthKind
     /// element's fields, is true. That element is the last one.
     /// </summary>
     Until,
+    /// <summary>
+    /// Arrays only: elements follow until the sum of their weights (<see cref="StructDef.Weight"/>, <see cref="VariantCase.Weight"/>,
+    /// 1 for a bit) is the total, which <see cref="LengthSpec.Expression"/> gives: a number or an expression over earlier fields
+    /// and parameters. The element that reaches the total is the last one.
+    /// </summary>
+    Total,
 }
 
 public sealed record LengthSpec(LengthKind Kind, PrimitiveRef? Prefix = null, int Fixed = 0, string? Expression = null)
@@ -214,6 +247,7 @@ public sealed record LengthSpec(LengthKind Kind, PrimitiveRef? Prefix = null, in
         LengthKind.Expression => Expression!,
         LengthKind.Eof => "eof",
         LengthKind.Until => "until " + Expression,
+        LengthKind.Total => "total " + Expression,
         _ => "zero",
     };
 }
@@ -297,6 +331,67 @@ public sealed record OptionalRef(TypeRef Inner) : TypeRef
 public sealed record SizedRef(TypeRef Inner, LengthSpec Length, string? Fill = null, PaddingCheck? Check = null) : TypeRef
 {
     public override string ToString() => $"sized({Inner}, {Length}" + (Fill != null ? $", fill {Dsl.TypeExpressions.FormatFill(Fill)}" : "") +
+                                         (Check is { } check ? $", check {Dsl.TypeExpressions.CheckName(check)})" : ")");
+}
+
+/// <summary>
+/// Padding up to the next multiple of <see cref="To"/> bytes, counted from the start of the struct, or from the start of
+/// the field <see cref="From"/> of the same struct. It has no value: no JSON entry and no generated member, so it is only
+/// valid as the direct type of a struct field. <see cref="Fill"/> is the pad pattern like that of <see cref="SizedRef"/>
+/// (lowercase hex, null for zero bytes), <see cref="Check"/> is null when the project default applies. <see cref="Max"/> is
+/// the most bytes the content before the padding may take.
+/// </summary>
+public sealed record AlignRef(int To, string? From = null, string? Fill = null, PaddingCheck? Check = null, int? Max = null) : TypeRef
+{
+    public override string ToString() => $"align({To}" + (From != null ? $", from {From}" : "") +
+                                         (Fill != null ? $", fill {Dsl.TypeExpressions.FormatFill(Fill)}" : "") +
+                                         (Check is { } check ? $", check {Dsl.TypeExpressions.CheckName(check)}" : "") +
+                                         (Max is { } max ? $", max {max})" : ")");
+}
+
+/// <summary>One bit, a boolean in JSON. Only valid inside a <see cref="BitRegionRef"/>. The short form is the reserved name <c>bit</c>.</summary>
+public sealed record BitRef : TypeRef
+{
+    public override string ToString() => "bit";
+}
+
+/// <summary>
+/// An integer of <see cref="WidthExpr"/> bits, most significant bit first: unsigned (<c>{uint: n}</c>), two's complement
+/// (<see cref="Signed"/>, <c>{int: n}</c>), or biased (<c>{uint: n, excess: k}</c>: the bits hold the value plus <see cref="Excess"/>).
+/// The width is an integer literal (kept as its decimal text) or an expression over parameters and earlier fields. Only valid
+/// inside a <see cref="BitRegionRef"/> (or as the tag of a variant in one).
+/// </summary>
+public sealed record BitIntRef(string WidthExpr, bool Signed = false, long Excess = 0) : TypeRef
+{
+    /// <summary>The width when it is an integer literal, else null.</summary>
+    public long? LiteralWidth => long.TryParse(WidthExpr, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var width)
+        ? width
+        : null;
+
+    public override string ToString() => $"{(Signed ? "int" : "uint")}({WidthExpr}" + (Excess != 0 ? $", excess {Excess})" : ")");
+}
+
+/// <summary>
+/// A variable-length unsigned integer in groups of <c>[continue bit][Group data bits]</c>, least significant group first.
+/// <see cref="Max"/> is the most bits the value may have. Only valid inside a <see cref="BitRegionRef"/>.
+/// </summary>
+public sealed record BitVarRef(int Group, int Max = BitVarRef.DefaultMax) : TypeRef
+{
+    public const int DefaultMax = 32;
+
+    public override string ToString() => $"bitvar({Group}" + (Max != DefaultMax ? $", max {Max})" : ")");
+}
+
+/// <summary>
+/// A bit-domain type (<see cref="BitRef"/>, <see cref="BitIntRef"/>, <see cref="BitVarRef"/>, structs and variants made of them,
+/// arrays of them) read and written most significant bit first, starting at the current byte and ending byte aligned. The bits
+/// left in the last byte are padded with the leading bits of <see cref="Fill"/>; with <see cref="Always"/> a whole byte of padding
+/// follows an aligned end. <see cref="Check"/> (null: the project default) is what happens to padding that isn't the pattern.
+/// The JSON value is the inner type's.
+/// </summary>
+public sealed record BitRegionRef(TypeRef Inner, byte Fill = 0, bool Always = false, PaddingCheck? Check = null) : TypeRef
+{
+    public override string ToString() => $"bits({Inner}" + (Fill != 0 ? $", fill 0x{Fill:x2}" : "") + (Always ? ", always" : "") +
                                          (Check is { } check ? $", check {Dsl.TypeExpressions.CheckName(check)})" : ")");
 }
 

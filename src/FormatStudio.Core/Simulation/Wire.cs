@@ -18,32 +18,152 @@ public sealed class EncodeException(string message, string? path = null) : Excep
     public string? Path { get; set; } = path;
 }
 
-/// <summary>Reads primitives from a byte array, with nested limits for length-delimited sections.</summary>
+/// <summary>
+/// Reads primitives from a byte array, with nested limits for length-delimited sections. <see cref="BeginBits"/> switches to
+/// bit mode (the first bit read is <c>0x80</c> of the byte), until <see cref="EndBits"/> consumes the padding and returns to
+/// bytes. Reading bytes in bit mode is a programming error and throws <see cref="InvalidOperationException"/>.
+/// </summary>
 public sealed class WireReader(byte[] data)
 {
     private readonly Stack<int> _limits = new();
+    private int _position;
+    private int _bit;
 
     public byte[] Data { get; } = data;
-    public int Position { get; set; }
+
+    /// <summary>The next byte; in bit mode the byte holding the next bit.</summary>
+    public int Position
+    {
+        get => _position;
+        set
+        {
+            if (InBits) throw new InvalidOperationException("The position can't be set in bit mode");
+            _position = value;
+        }
+    }
+
+    public bool InBits { get; private set; }
+
+    /// <summary>The position in bits; in byte mode always a multiple of 8.</summary>
+    public long BitPosition => (long)_position * 8 + _bit;
+
+    /// <summary>The bits left in the current limit.</summary>
+    public long BitsRemaining => (long)Remaining * 8 - _bit;
+
     public int Limit => _limits.Count > 0 ? _limits.Peek() : Data.Length;
-    public int Remaining => Limit - Position;
+    public int Remaining => Limit - _position;
 
     public void PushLimit(int length)
     {
         if (length < 0 || length > Remaining) throw Error($"Length {length} exceeds the {Remaining} remaining bytes");
-        _limits.Push(Position + length);
+        _limits.Push(_position + length);
     }
 
     public void PopLimit() => _limits.Pop();
 
-    public DecodeException Error(string message) => new(message, Position);
+    public DecodeException Error(string message) => new(message, _position);
 
     public ReadOnlySpan<byte> Take(int count)
     {
+        if (InBits) throw new InvalidOperationException("Bytes can't be read in bit mode");
         if (count < 0 || count > Remaining) throw Error($"Needs {count} bytes, {Remaining} remaining");
-        var span = Data.AsSpan(Position, count);
-        Position += count;
+        var span = Data.AsSpan(_position, count);
+        _position += count;
         return span;
+    }
+
+    /// <summary>Starts reading bits at the current byte. Bit regions don't nest.</summary>
+    public void BeginBits()
+    {
+        if (InBits) throw new InvalidOperationException("Already in bit mode");
+        InBits = true;
+        _bit = 0;
+    }
+
+    /// <summary>Reads <paramref name="count"/> (0 to 64) bits, the first one as the most significant.</summary>
+    public ulong ReadBits(int count)
+    {
+        if (!InBits) throw new InvalidOperationException("Not in bit mode");
+        if (count is < 0 or > 64) throw new ArgumentOutOfRangeException(nameof(count), count, "A bit count is 0 to 64");
+        if (count > BitsRemaining) throw Error($"Needs {count} bits, {BitsRemaining} remaining");
+        ulong result = 0;
+        while (count > 0)
+        {
+            var take = Math.Min(count, 8 - _bit);
+            var chunk = (Data[_position] >> (8 - _bit - take)) & ((1 << take) - 1);
+            result = (result << take) | (uint)chunk;
+            count -= take;
+            _bit += take;
+            if (_bit != 8) continue;
+            _bit = 0;
+            _position++;
+        }
+
+        return result;
+    }
+
+    public bool ReadBit() => ReadBits(1) != 0;
+
+    /// <summary>
+    /// Reads a variable length integer of groups: a continue bit and <paramref name="group"/> (1 to 7) data bits, the least
+    /// significant group first. The value has at most <paramref name="maxBits"/> (1 to 64) bits, so a group sequence is
+    /// at most <c>ceil(maxBits / group)</c> groups long; more, or a value above the limit, is an error. A <c>0</c> group after
+    /// the first is accepted, but <paramref name="minimal"/> is <see langword="false"/>: writing the value again is shorter.
+    /// </summary>
+    public ulong ReadBitVar(int group, int maxBits, out bool minimal)
+    {
+        CheckBitVar(group, maxBits);
+        var limit = (maxBits + group - 1) / group;
+        ulong value = 0;
+        ulong last;
+        var groups = 0;
+        bool more;
+        do
+        {
+            more = ReadBit();
+            last = ReadBits(group);
+            if (last != 0)
+            {
+                var shift = groups * group;
+                if (shift >= maxBits || shift + 64 - System.Numerics.BitOperations.LeadingZeroCount(last) > maxBits)
+                    throw Error($"VarInt is too long: the value has more than {maxBits} bits");
+                value |= last << shift;
+            }
+
+            groups++;
+            if (more && groups == limit) throw Error($"VarInt is too long: more than {limit} groups of {group} bits for {maxBits} bits");
+        }
+        while (more);
+
+        minimal = groups == 1 || last != 0;
+        return value;
+    }
+
+    internal static void CheckBitVar(int group, int maxBits)
+    {
+        if (group is < 1 or > 7) throw new ArgumentOutOfRangeException(nameof(group), group, "A bitvar group is 1 to 7 bits");
+        if (maxBits is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(maxBits), maxBits, "A bitvar has 1 to 64 bits");
+    }
+
+    /// <summary>
+    /// Leaves bit mode and consumes the padding up to the next byte boundary: the top <c>Bits</c> bits of <paramref name="fill"/>
+    /// are expected, a whole byte if already at a boundary and <paramref name="always"/>, none if not. The padding is
+    /// returned (<c>Got</c> against <c>Expected</c>, both right aligned) and is for the caller to check. A missing padding
+    /// byte is a <see cref="DecodeException"/>; the reader has left bit mode then too.
+    /// </summary>
+    public (int Bits, ulong Got, ulong Expected) EndBits(byte fill, bool always)
+    {
+        if (!InBits) throw new InvalidOperationException("Not in bit mode");
+        var used = _bit;
+        var bits = (8 - used) % 8;
+        if (always && bits == 0) bits = 8;
+        InBits = false;
+        _bit = 0;
+        if (bits == 0) return (0, 0, 0);
+        if (Remaining < 1) throw Error($"Needs {bits} padding bits, 0 remaining");
+        var got = (ulong)(Data[_position] & ((1 << bits) - 1));
+        _position++;
+        return (bits, got, (ulong)(fill >> (8 - bits)));
     }
 
     public byte ReadByte() => Take(1)[0];
@@ -75,6 +195,7 @@ public sealed class WireReader(byte[] data)
             PrimitiveKind.I8 => (sbyte)ReadByte(),
             PrimitiveKind.U16 => big ? BinaryPrimitives.ReadUInt16BigEndian(Take(2)) : BinaryPrimitives.ReadUInt16LittleEndian(Take(2)),
             PrimitiveKind.I16 => big ? BinaryPrimitives.ReadInt16BigEndian(Take(2)) : BinaryPrimitives.ReadInt16LittleEndian(Take(2)),
+            PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.U40 or PrimitiveKind.I40 => ReadOddInteger(kind, big),
             PrimitiveKind.U32 => big ? BinaryPrimitives.ReadUInt32BigEndian(Take(4)) : BinaryPrimitives.ReadUInt32LittleEndian(Take(4)),
             PrimitiveKind.I32 => big ? BinaryPrimitives.ReadInt32BigEndian(Take(4)) : BinaryPrimitives.ReadInt32LittleEndian(Take(4)),
             PrimitiveKind.U64 => big ? BinaryPrimitives.ReadUInt64BigEndian(Take(8)) : BinaryPrimitives.ReadUInt64LittleEndian(Take(8)),
@@ -87,6 +208,18 @@ public sealed class WireReader(byte[] data)
             PrimitiveKind.ZigZag64 => ZigZag64(ReadVarUInt(64)),
             _ => throw new InvalidOperationException($"{kind} is not an integer"),
         };
+    }
+
+    /// <summary>Reads a 3 or 5 byte integer and sign extends the signed kinds.</summary>
+    private decimal ReadOddInteger(PrimitiveKind kind, bool big)
+    {
+        var size = Primitives.MinWireSize(kind);
+        var bytes = Take(size);
+        ulong value = 0;
+        for (var i = 0; i < size; i++) value |= (ulong)bytes[big ? size - 1 - i : i] << (8 * i);
+        if (!Primitives.IsSigned(kind)) return value;
+        var shift = 64 - 8 * size;
+        return (long)(value << shift) >> shift;
     }
 
     private static int ZigZag32(uint value) => (int)(value >> 1) ^ -(int)(value & 1);
@@ -117,18 +250,34 @@ public sealed class WireReader(byte[] data)
         Strings.Decode(Strings.Unpad(Take(byteCount), padding, pad, encoding), encoding);
 }
 
-/// <summary>Writes primitives to a growable buffer.</summary>
+/// <summary>
+/// Writes primitives to a growable buffer. In bit mode (<see cref="BeginBits"/> to <see cref="EndBits"/>) the first bit
+/// written is <c>0x80</c> of the byte; the partial byte is part of <see cref="Length"/> and <see cref="Written"/> from its
+/// first bit on. Writing bytes in bit mode is a programming error and throws <see cref="InvalidOperationException"/>.
+/// </summary>
 public sealed class WireWriter
 {
     private byte[] _buffer = new byte[256];
+    private int _bitsUsed;
 
     public int Length { get; private set; }
+
+    public bool InBits { get; private set; }
+
+    /// <summary>The bits written; in byte mode always a multiple of 8.</summary>
+    public long BitPosition => _bitsUsed == 0 ? (long)Length * 8 : (long)(Length - 1) * 8 + _bitsUsed;
 
     public byte[] ToArray() => _buffer.AsSpan(0, Length).ToArray();
 
     public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, Length);
 
     private Span<byte> Grow(int count)
+    {
+        if (InBits) throw new InvalidOperationException("Bytes can't be written in bit mode");
+        return Allocate(count);
+    }
+
+    private Span<byte> Allocate(int count)
     {
         if (Length + count > _buffer.Length) Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, Length + count));
         var span = _buffer.AsSpan(Length, count);
@@ -139,6 +288,74 @@ public sealed class WireWriter
     public void WriteByte(byte value) => Grow(1)[0] = value;
 
     public void WriteBytes(ReadOnlySpan<byte> bytes) => bytes.CopyTo(Grow(bytes.Length));
+
+    /// <summary>Starts writing bits at the current byte. Bit regions don't nest.</summary>
+    public void BeginBits()
+    {
+        if (InBits) throw new InvalidOperationException("Already in bit mode");
+        InBits = true;
+    }
+
+    /// <summary>Writes the low <paramref name="count"/> (0 to 64) bits of <paramref name="value"/>, the highest of them first.</summary>
+    public void WriteBits(ulong value, int count)
+    {
+        if (!InBits) throw new InvalidOperationException("Not in bit mode");
+        if (count is < 0 or > 64) throw new ArgumentOutOfRangeException(nameof(count), count, "A bit count is 0 to 64");
+        if (count < 64 && value >> count != 0) throw new EncodeException($"{value} doesn't fit {count} bits");
+        while (count > 0)
+        {
+            if (_bitsUsed == 0) Allocate(1)[0] = 0;
+            var free = 8 - _bitsUsed;
+            var take = Math.Min(count, free);
+            var chunk = (int)(value >> (count - take)) & ((1 << take) - 1);
+            _buffer[Length - 1] |= (byte)(chunk << (free - take));
+            count -= take;
+            _bitsUsed = (_bitsUsed + take) & 7;
+        }
+    }
+
+    public void WriteBit(bool value) => WriteBits(value ? 1UL : 0UL, 1);
+
+    /// <summary>
+    /// Writes a variable length integer, see <see cref="WireReader.ReadBitVar"/>. Unlike Kotlin's <c>writeVarInt</c>, which
+    /// writes nothing for 0, 0 is one group, so it reads back. The value must have at most <paramref name="maxBits"/> bits.
+    /// </summary>
+    public void WriteBitVar(ulong value, int group, int maxBits)
+    {
+        WireReader.CheckBitVar(group, maxBits);
+        if (!InBits) throw new InvalidOperationException("Not in bit mode");
+        if (maxBits < 64 && value >> maxBits != 0) throw new EncodeException($"{value} doesn't fit a bitvar of {maxBits} bits");
+        var mask = (1UL << group) - 1;
+        do
+        {
+            var data = value & mask;
+            value >>= group;
+            WriteBit(value != 0);
+            WriteBits(data, group);
+        }
+        while (value != 0);
+    }
+
+    /// <summary>As <see cref="WriteBitVar(ulong,int,int)"/>, for a value that may be negative or fractional, which is an error.</summary>
+    public void WriteBitVar(decimal value, int group, int maxBits)
+    {
+        if (value < 0 || value != decimal.Truncate(value) || value > ulong.MaxValue) throw new EncodeException($"{value} doesn't fit a bitvar of {maxBits} bits");
+        WriteBitVar((ulong)value, group, maxBits);
+    }
+
+    /// <summary>
+    /// Leaves bit mode and writes the padding up to the next byte boundary: the top bits of <paramref name="fill"/>, a whole
+    /// byte if already at a boundary and <paramref name="always"/>, none if not. Returns the number of padding bits.
+    /// </summary>
+    public int EndBits(byte fill, bool always)
+    {
+        if (!InBits) throw new InvalidOperationException("Not in bit mode");
+        var bits = (8 - _bitsUsed) % 8;
+        if (always && bits == 0) bits = 8;
+        if (bits > 0) WriteBits((ulong)(fill >> (8 - bits)), bits);
+        InBits = false;
+        return bits;
+    }
 
     public void WriteVarUInt(ulong value)
     {
@@ -170,6 +387,9 @@ public sealed class WireWriter
                 if (big) BinaryPrimitives.WriteInt16BigEndian(Grow(2), (short)value);
                 else BinaryPrimitives.WriteInt16LittleEndian(Grow(2), (short)value);
                 break;
+            case PrimitiveKind.U24 or PrimitiveKind.I24 or PrimitiveKind.U40 or PrimitiveKind.I40:
+                WriteOddInteger(Primitives.MinWireSize(kind), big, unchecked((ulong)(long)value));
+                break;
             case PrimitiveKind.U32:
                 if (big) BinaryPrimitives.WriteUInt32BigEndian(Grow(4), (uint)value);
                 else BinaryPrimitives.WriteUInt32LittleEndian(Grow(4), (uint)value);
@@ -199,6 +419,13 @@ public sealed class WireWriter
                 break;
             default: throw new InvalidOperationException($"{kind} is not an integer");
         }
+    }
+
+    /// <summary>Writes the low <paramref name="size"/> bytes of <paramref name="bits"/> (two's complement for negative values).</summary>
+    private void WriteOddInteger(int size, bool big, ulong bits)
+    {
+        var span = Grow(size);
+        for (var i = 0; i < size; i++) span[big ? size - 1 - i : i] = (byte)(bits >> (8 * i));
     }
 
     public void WriteFloat(PrimitiveKind kind, Endian endian, double value)

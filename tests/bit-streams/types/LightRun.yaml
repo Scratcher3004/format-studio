@@ -1,0 +1,5 @@
+struct: LightRun
+doc: Value or start first, then count (unlike RLE). Increasing and decreasing wrap modulo 16 when expanded, which is not on the wire.
+fields:
+  - {name: value, type: {uint: 4}}
+  - {name: count, type: {bitvar: 3}, min: 1}

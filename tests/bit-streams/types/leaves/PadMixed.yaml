@@ -1,0 +1,3 @@
+alias: PadMixed
+doc: A struct of different bit types.
+type: {bits: BitsMixed, fill: 0xb4, always: true, check: strict}

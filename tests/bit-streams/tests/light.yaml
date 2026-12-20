@@ -1,0 +1,21 @@
+# The light data (LightData, 4096 nibbles). Golden vectors L1..L13 and D2, checked with an independent Python model of the Kotlin writer.
+suite: light
+type: LightData
+cases:
+  - {name: L1, type: "LightData", value: [{"repeat": {"value": 0, "count": 4096}}], hex: "42 22 20 6D"}
+  - {name: L2, type: "LightData", value: [{"repeat": {"value": 15, "count": 4096}}], hex: "7E 22 20 6D"}
+  - {name: L3, type: "LightData", value: [{"increasing": {"value": 0, "count": 16}}, {"repeat": {"value": 0, "count": 4080}}], hex: "82 09 08 EF 7B"}
+  - {name: L4, type: "LightData", value: [{"decreasing": {"value": 15, "count": 16}}, {"repeat": {"value": 0, "count": 4080}}], hex: "FE 09 08 EF 7B"}
+  - {name: L5, type: "LightData", value: [{"arbitrary": {"count": 3, "nibbles": [3, 1, 2]}}, {"repeat": {"value": 0, "count": 4093}}], hex: "0C C4 90 DF F7 B4"}
+  - {name: L6, type: "LightData", value: [{"decreasing": {"value": 2, "count": 3}}, {"repeat": {"value": 0, "count": 4093}}], hex: "C8 D0 DF F7 B4"}
+  - {name: L8, type: "LightData", value: [{"repeat": {"value": 0, "count": 3}}, {"arbitrary": {"count": 2, "nibbles": [9, 4]}}, {"repeat": {"value": 0, "count": 4091}}], hex: "40 C2 94 42 FF DE"}
+  - {name: L9, type: "LightData", value: [{"repeat": {"value": 0, "count": 4093}}, {"arbitrary": {"count": 3, "nibbles": [5, 9, 5]}}], hex: "43 7F DC 35 95 B4"}
+  - {name: L10, type: "LightData", value: [{"repeat": {"value": 0, "count": 4093}}, {"increasing": {"value": 13, "count": 3}}], hex: "43 7F DE D3 B4"}
+  - {name: L13, type: "LightData", value: [{"repeat": {"value": 10, "count": 4096}}], hex: "6A 22 20 6D"}
+  - {name: D2-wrap-kept-raw, type: "LightData", value: [{"increasing": {"value": 14, "count": 4}}, {"repeat": {"value": 0, "count": 4092}}], hex: "B9 10 CF F7 B4"}
+  - {name: overshoot-decode, type: "LightData", hex: "42 62 20 6D", expect: {"error": "past the total 4096", "fails": "decode"}}
+  - {name: overshoot-encode, type: "LightData", value: [{"repeat": {"value": 0, "count": 4097}}], expect: {"error": "past the total 4096", "fails": "encode"}}
+  - {name: undershoot-encode, type: "LightData", value: [{"repeat": {"value": 0, "count": 4095}}], expect: {"error": "add up to 4095, but the total is 4096", "fails": "encode"}}
+  - {name: empty-arbitrary-node, type: "LightData", value: [{"arbitrary": {"count": 0, "nibbles": []}}, {"repeat": {"value": 0, "count": 4096}}], hex: "01 08 88 81 B4"}
+  - {name: padding-flipped, type: "LightData", hex: "42 22 20 6C", expect: {"error": "Invalid padding", "fails": "decode"}}
+  - {name: increasing-nibble-out-of-range, type: "LightData", value: [{"increasing": {"value": 16, "count": 4096}}], expect: {"error": "doesn't fit uint 4", "fails": "encode"}}

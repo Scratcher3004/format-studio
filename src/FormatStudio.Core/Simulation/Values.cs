@@ -15,13 +15,34 @@ public sealed class SpanNode
     /// <summary>The type as written, e.g. <c>varuint32</c> or <c>ActorLink[]</c>.</summary>
     public required string Type { get; init; }
     public int Offset { get; set; }
+    /// <summary>The bytes the value covers: with <see cref="BitOffset"/>, the bytes of its bits, partial ones included.</summary>
     public int Length { get; set; }
+
+    /// <summary>The bit the value starts at, counted from the start of the data; set for values inside a bit region, null for those of whole bytes.</summary>
+    public long? BitOffset { get; set; }
+
+    /// <summary>The number of bits the value takes; set together with <see cref="BitOffset"/>.</summary>
+    public int? BitLength { get; set; }
+
     /// <summary>A short display of the value for leaves.</summary>
     public string? Display { get; set; }
     public string? Error { get; set; }
     public List<SpanNode> Children { get; } = [];
 
     public IEnumerable<SpanNode> Descendants() => Children.SelectMany(c => c.Descendants().Prepend(c));
+
+    /// <summary>The bits the node covers: its own bits inside a bit region, else all the bits of its bytes.</summary>
+    public (long Start, long End) BitRange => BitOffset is { } start ? (start, start + (BitLength ?? 0)) : ((long)Offset * 8, ((long)Offset + Length) * 8);
+
+    /// <summary>The deepest node containing the bit at <paramref name="bit"/> (counted from the start of the data).</summary>
+    public SpanNode? AtBit(long bit)
+    {
+        var (start, end) = BitRange;
+        if (bit < start || bit >= end) return null;
+        foreach (var child in Children)
+            if (child.AtBit(bit) is { } hit) return hit;
+        return this;
+    }
 
     /// <summary>The deepest node containing the byte at <paramref name="offset"/>.</summary>
     public SpanNode? At(int offset)
@@ -103,7 +124,7 @@ public static class JsonValues
 }
 
 /// <summary>Fields of a struct value for expression evaluation.</summary>
-internal sealed class StructScope : IExprScope
+internal sealed class StructScope : IExprScope, IEncodedBytesScope
 {
     private readonly ValueContext _context;
     private readonly HashSet<string> _computing = [];
@@ -144,23 +165,59 @@ internal sealed class StructScope : IExprScope
         var field = Definition.Fields.FirstOrDefault(f => f.Name == name);
         if (field == null) return false;
 
-        if (field.Computed != null && _context.EvaluateComputed)
+        // A virtual field isn't in the value, so it is calculated whenever it is read, also when decoding.
+        if (field.Computed != null && (_context.EvaluateComputed || field.Virtual))
         {
-            if (!_computing.Add(name)) throw new ExprException($"'{name}' depends on itself");
-            try
-            {
-                value = _context.Evaluator.Evaluate(Expr.Parse(field.Computed), this);
-                return true;
-            }
-            finally
-            {
-                _computing.Remove(name);
-            }
+            value = EvaluateComputed(field);
+            return true;
         }
 
         var node = Value[name] ?? field.Const;
         value = _context.ToExprValue(node, field.Type, this);
         return true;
+    }
+
+    /// <summary>Evaluates the expression of a computed field; a field that needs itself is an error (see <see cref="Part"/>).</summary>
+    public object? EvaluateComputed(FieldDef field)
+    {
+        if (!_computing.Add(field.Name)) throw new ExprException($"'{field.Name}' depends on itself");
+        try
+        {
+            return _context.Evaluator.Evaluate(Expr.Parse(field.Computed!), this);
+        }
+        finally
+        {
+            _computing.Remove(field.Name);
+        }
+    }
+
+    public long EncodedSize(IReadOnlyList<string> fields) => fields.Sum(name => Part(name, "sizeof", sizeOnly: true).Size);
+
+    public byte[] EncodedBytes(IReadOnlyList<string> fields) =>
+        fields.SelectMany(name => Part(name, "crc32", sizeOnly: false).Bytes ?? []).ToArray();
+
+    /// <summary>
+    /// The bytes of one field for <c>sizeof</c> and <c>crc32</c>: nothing when its condition is false, the encoded const or
+    /// computed or given value otherwise. The field that is being calculated has no bytes yet: <c>sizeof</c> counts its fixed
+    /// size, <c>crc32</c> can't include it.
+    /// </summary>
+    private (byte[]? Bytes, long Size) Part(string name, string function, bool sizeOnly)
+    {
+        var field = Definition.Fields.FirstOrDefault(f => f.Name == name) ?? throw new ExprException($"{function}() names '{name}', which is not a field of {Definition.Name}");
+        if (!field.HasValue) throw new ExprException($"{function}() names '{name}', which is an align field and has no value");
+        if (_computing.Contains(name))
+        {
+            if (!sizeOnly) throw new ExprException($"{function}() can't include '{name}', the field it is calculated for");
+            return (null, _context.Project.FixedWireSize(field.Type)
+                ?? throw new ExprException($"sizeof() includes '{name}', the field it is calculated for, which has no fixed size"));
+        }
+
+        if (field.If != null && !_context.Evaluator.EvaluateBool(Expr.Parse(field.If), this)) return (null, 0);
+        var value = field.Const
+            ?? (field.Computed != null && _context.EvaluateComputed ? _context.FromExprValue(EvaluateComputed(field), field.Type) : Value[name] ?? field.Default);
+        if (value == null && !_context.IsNullable(field.Type)) throw new ExprException($"Missing field '{name}'");
+        var bytes = _context.EncodeValue?.Invoke(field.Type, value, this, name) ?? throw new ExprException($"{function}() can't be used here");
+        return (bytes, bytes.Length);
     }
 }
 
@@ -185,6 +242,32 @@ internal sealed class ValueContext
     /// <summary>When encoding, computed fields are calculated from the other fields instead of read from the value.</summary>
     public bool EvaluateComputed { get; }
     public ExprEvaluator Evaluator { get; }
+
+    /// <summary>
+    /// Encodes a value of a type into new bytes, with the diagnostics of the encoding dropped; set by the codec for
+    /// <c>sizeof</c> and <c>crc32</c>. The scope is the struct whose fields the value may depend on.
+    /// </summary>
+    public Func<TypeRef, JsonNode?, StructScope, string, byte[]>? EncodeValue { get; set; }
+
+    /// <summary>Whether a value of the type may be left out (null): optional values and natives that allow it.</summary>
+    public bool IsNullable(TypeRef type) => Project.Unalias(type) switch
+    {
+        OptionalRef => true,
+        NativeRef native => Project.Bind(native).Type.Nullable,
+        _ => false,
+    };
+
+    /// <summary>The JSON value of a computed field's expression value, as the field's type.</summary>
+    public JsonNode? FromExprValue(object? value, TypeRef type) => value switch
+    {
+        null => null,
+        bool b => Project.Unalias(type) is PrimitiveRef { Kind: PrimitiveKind.Bool } ? JsonValue.Create(b) : JsonValue.Create(b ? 1 : 0),
+        decimal d => Project.Unalias(type) is PrimitiveRef { Kind: PrimitiveKind.Bool } ? JsonValue.Create(d != 0) : JsonValues.FromInteger(d),
+        double d => JsonValues.FromDouble(d),
+        string s => JsonValue.Create(s),
+        byte[] bytes => JsonValue.Create(Hex.Format(bytes)),
+        _ => throw new ExprException($"A computed value of type {value.GetType().Name} can't be written"),
+    };
 
     /// <summary>
     /// The values for the parameters of <paramref name="structDef"/>: the arguments of the reference evaluated in the scope
@@ -251,6 +334,12 @@ internal sealed class ValueContext
                 return ToExprValue(node, optional.Inner, parent);
             case SizedRef sized:
                 return ToExprValue(node, sized.Inner, parent);
+            case BitRegionRef region:
+                return ToExprValue(node, region.Inner, parent);
+            case BitRef:
+                return node.GetValueKind() == JsonValueKind.True || JsonValues.Number(node) is { } bit && bit != 0;
+            case BitIntRef or BitVarRef:
+                return JsonValues.Number(node);
             case ArrayRef array:
                 return node is JsonArray items ? items.Select(item => ToExprValue(item, array.Element, parent)).ToList() : null;
             case MapRef:
@@ -338,6 +427,55 @@ internal sealed class ValueContext
         var key = NormalizeTag(tag);
         return key == null ? null : variant.Cases.FirstOrDefault(c => Equals(CaseTag(variant, c), key));
     }
+
+    /// <summary>
+    /// What an element of a <see cref="LengthKind.Total"/> array counts for: 1 for a bit, the weight of a struct over its fields,
+    /// or that of the case of a variant (over the payload's fields, or <c>value</c>). Virtual fields are calculated for it, so
+    /// the weight can use them. A negative or fractional weight is an error, as is an element without a weight.
+    /// </summary>
+    public long Weight(TypeRef element, JsonNode? item, StructScope? scope)
+    {
+        var type = Project.Unalias(element);
+        switch (type)
+        {
+            case BitRef or BitIntRef or BitVarRef:
+                return 1;
+            case NamedRef named when Project.Find(named.Name) is StructDef structDef:
+            {
+                if (structDef.Weight == null) throw new ExprException($"Element type {structDef.Name} has no weight; add 'weight:' to it");
+                var obj = item as JsonObject ?? throw new ExprException($"Expected an object for {structDef.Name}, got {Codec.Show(item)}");
+                var itemScope = new StructScope(this, structDef, obj, scope, Arguments(named, structDef, scope));
+                return AsWeight(Evaluator.Evaluate(Expr.Parse(structDef.Weight), itemScope), structDef.Name);
+            }
+            case NamedRef named when Project.Find(named.Name) is VariantDef variant:
+            {
+                var (caseName, payload) = item switch
+                {
+                    JsonObject { Count: 1 } obj => (obj.First().Key, obj.First().Value),
+                    JsonValue when JsonValues.String(item) is { } bare => (bare, null),
+                    _ => throw new ExprException($"Expected {{CaseName: value}} for {variant.Name}, got {Codec.Show(item)}"),
+                };
+                var variantCase = variant.Cases.FirstOrDefault(c => c.Name == caseName)
+                                  ?? throw new ExprException($"{variant.Name} has no case '{caseName}'");
+                if (variantCase.Weight == null) throw new ExprException($"Case {variantCase.Name} of {variant.Name} has no weight; add 'weight:' to it");
+                IExprScope weightScope;
+                if (variantCase.Type == null)
+                    weightScope = new DictionaryScope([]);
+                else if (Project.Unalias(variantCase.Type) is NamedRef payloadRef && Project.Find(payloadRef.Name) is StructDef payloadStruct)
+                    weightScope = new StructScope(this, payloadStruct, payload as JsonObject ?? throw new ExprException($"Expected an object for {payloadStruct.Name}, got {Codec.Show(payload)}"),
+                        scope, Arguments(payloadRef, payloadStruct, scope));
+                else
+                    weightScope = new DictionaryScope(new Dictionary<string, object?> { ["value"] = ToExprValue(payload, variantCase.Type, scope) });
+                return AsWeight(Evaluator.Evaluate(Expr.Parse(variantCase.Weight), weightScope), $"{variant.Name}.{variantCase.Name}");
+            }
+            default:
+                throw new ExprException($"An element of type {Codec.Describe(type)} has no weight; the elements of a 'total' array are structs, variants or bits");
+        }
+    }
+
+    private static long AsWeight(object? value, string what) => value is decimal weight && weight == decimal.Truncate(weight) && weight >= 0 && weight <= int.MaxValue
+        ? (long)weight
+        : throw new ExprException($"The weight of {what} is {value ?? "null"}, which is not a non-negative integer");
 
     /// <summary>Tags as longs or strings, so that a decimal from an expression equals the long of a case.</summary>
     public static object? NormalizeTag(object? tag) => tag switch

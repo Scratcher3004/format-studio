@@ -211,7 +211,7 @@ public static class TestRunner
                         Expected = expected,
                         Actual = bytes,
                         Offset = offset,
-                        Path = FieldAt(subject, expected, offset),
+                        Path = FieldAt(subject, expected, offset, bytes),
                     });
                 }
             }
@@ -237,7 +237,7 @@ public static class TestRunner
             {
                 // Both byte strings, for a side-by-side view of where they differ.
                 var offset = bytes.AsSpan().CommonPrefixLength(again);
-                roundTripFailures[at] = roundTripFailures[at] with { Expected = bytes, Actual = again, Offset = offset, Path = FieldAt(subject, bytes, offset) };
+                roundTripFailures[at] = roundTripFailures[at] with { Expected = bytes, Actual = again, Offset = offset, Path = FieldAt(subject, bytes, offset, again) };
             }
 
             failures.AddRange(roundTripFailures);
@@ -290,6 +290,7 @@ public static class TestRunner
         {
             var name = type.ToString();
             var failed = 0;
+            var skipped = 0;
             CaseFailure? first = null;
             for (var i = 0; i < fuzz.Iterations; i++)
             {
@@ -297,6 +298,12 @@ public static class TestRunner
                 try
                 {
                     value = new RandomValues(project, Simulator.FuzzSeed(fuzz.Seed, name, i)).Generate(type);
+                }
+                catch (NoRandomValueException)
+                {
+                    // Nothing of this type fits at this seed: skipped, not failed.
+                    skipped++;
+                    continue;
                 }
                 catch (Exception e) when (e is Expressions.ExprException or FormatDefinitionException)
                 {
@@ -315,17 +322,36 @@ public static class TestRunner
 
             if (first != null)
                 failures.Add(first with { Message = $"{name}: {failed} of {fuzz.Iterations} round trips fail, e.g. {first.Message}", Diagnostic = null });
+            else if (skipped > 0 && skipped >= fuzz.Iterations)
+                failures.Add(new CaseFailure(CaseFailureKind.Fuzz, $"{name}: no random value fits (all {fuzz.Iterations} seeds skipped)"));
         }
 
         return new CaseResult(test, failures, null);
     }
 
-    /// <summary>The field the byte at <paramref name="offset"/> of the bytes belongs to, or <c>packet id</c>; null when they don't get that far.</summary>
-    private static string? FieldAt(Subject subject, byte[] bytes, int offset)
+    /// <summary>
+    /// The field the byte at <paramref name="offset"/> of the bytes belongs to, or <c>packet id</c>; null when they don't get that far.
+    /// With bits (<paramref name="other"/> is the bytes they differ from) it is the field of the first bit that differs.
+    /// </summary>
+    private static string? FieldAt(Subject subject, byte[] bytes, int offset, byte[]? other = null)
     {
         var decoded = subject.Decode(bytes);
         if (subject.Packets != null && offset < decoded.HeaderLength) return "packet id";
-        return decoded.Root?.At(offset - decoded.HeaderLength) is { } node && FieldPath(node.Path) is { Length: > 0 } path ? path : null;
+        var shifted = offset - decoded.HeaderLength;
+        SpanNode? node;
+        if (decoded.Root != null && other != null && offset < other.Length && offset < bytes.Length && decoded.Root.Descendants().Any(n => n.BitOffset != null))
+        {
+            // The first bit that differs: the byte's leading zeros of the difference, most significant bit first.
+            var difference = (byte)(bytes[offset] ^ other[offset]);
+            var bit = difference == 0 ? 0 : System.Numerics.BitOperations.LeadingZeroCount((uint)difference) - 24;
+            node = decoded.Root.AtBit((long)shifted * 8 + bit);
+        }
+        else
+        {
+            node = decoded.Root?.At(shifted);
+        }
+
+        return node != null && FieldPath(node.Path) is { Length: > 0 } path ? path : null;
     }
 
     private static bool ErrorMatches(Diagnostic error, TestExpectation expect) =>

@@ -60,6 +60,14 @@ public static partial class YamlValues
         return JsonValue.Create(text);
     }
 
+    /// <summary>The base an integer is written in (hex, binary or decimal), whatever its size; decimal for text that is no such integer.</summary>
+    public static NumberBase BaseOf(string? text)
+    {
+        text = text?.Trim();
+        if (string.IsNullOrEmpty(text)) return NumberBase.Decimal;
+        return HexRegex().IsMatch(text) ? NumberBase.Hex : BinaryRegex().IsMatch(text) ? NumberBase.Binary : NumberBase.Decimal;
+    }
+
     /// <summary>Reads a decimal, hex (<c>0x1F</c>) or binary (<c>0b101</c>) integer, optionally signed, and the base it was written in.</summary>
     public static bool TryParseInteger(string? text, out long value, out NumberBase numberBase)
     {
@@ -96,6 +104,14 @@ public static partial class YamlValues
         return value < 0 ? "-" + digits : digits;
     }
 
+    /// <summary>Writes an integer above <see cref="long.MaxValue"/> in the base, e.g. <c>0xFFFFFFFFFFFFFFFF</c>.</summary>
+    public static string FormatUnsigned(ulong value, NumberBase numberBase) => numberBase switch
+    {
+        NumberBase.Hex => "0x" + value.ToString("X2", CultureInfo.InvariantCulture),
+        NumberBase.Binary => "0b" + Convert.ToString(unchecked((long)value), 2),
+        _ => value.ToString(CultureInfo.InvariantCulture),
+    };
+
     /// <summary>True when the text, written as a plain scalar, would not read back as this string.</summary>
     public static bool NeedsQuotes(string text) => InterpretPlain(text) is not JsonValue value
         || value.GetValueKind() != JsonValueKind.String;
@@ -128,6 +144,9 @@ public static partial class YamlValues
 
 /// <summary>An integer that <see cref="YamlEmitter"/> writes in the given base.</summary>
 public sealed record YamlInteger(long Value, NumberBase Base);
+
+/// <summary>An integer above <see cref="long.MaxValue"/>, written in its base.</summary>
+public sealed record YamlUnsigned(ulong Value, NumberBase Base);
 
 /// <summary>An ordered YAML mapping for <see cref="YamlEmitter"/>.</summary>
 public sealed class YMap : List<KeyValuePair<string, object?>>
@@ -295,6 +314,7 @@ public static class YamlEmitter
         bool b => b ? "true" : "false",
         RawNumber number => number.Text,
         YamlInteger integer => YamlValues.FormatInteger(integer.Value, integer.Base),
+        YamlUnsigned unsigned => YamlValues.FormatUnsigned(unsigned.Value, unsigned.Base),
         string s => NeedsQuoting(s, flow) ? Quote(s) : s,
         double d => double.IsPositiveInfinity(d) ? ".inf" : double.IsNegativeInfinity(d) ? "-.inf" : double.IsNaN(d) ? ".nan"
             : d.ToString("R", CultureInfo.InvariantCulture),

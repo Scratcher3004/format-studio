@@ -56,9 +56,16 @@ const string usage = """
       format-studio generate [<target>...] [--no-clean] [--dry-run] [--check]
           Runs the project's codegen targets. Output only goes to the target's output folder. --check writes nothing and
           fails when a target's folder isn't up to date, e.g. to check committed output in CI.
+      format-studio docs [<target>...] [--no-clean] [--dry-run] [--check]
+          Like generate, for the targets with the markdown generator: the documents made from docs/**/*.fsdoc.md,
+          with the layout tables of the definitions (see docs/docs.md). Without such a target it says what to add.
+      format-studio docs list [<target>...]
+          Lists the documents, the definitions in each, and those that no document has.
+      format-studio docs verify [<type>...] [--iterations <n>] [--seed <n>]
+          Checks the offsets and sizes of the layout tables against the simulator, with random values.
       format-studio generators [--verbose]
           Lists the code generators and their options: the built-in ones (csharp, csharp-stream, java-stream, c,
-          java-memory, glsl) and,
+          java-memory, glsl, markdown) and,
           in a project, those it and its libraries declare or provide (netty of the minecraft library).
       format-studio web [--project <p>] [--workspace <folder>] [--urls <url>]
           Hint for starting the web UI (FormatStudio.Web).
@@ -92,6 +99,7 @@ try
         "identify" => Commands.Identify(args[1..]),
         "test" or "samples" => Commands.Test(args[1..]),
         "generate" => Commands.Generate(args[1..]),
+        "docs" => Commands.Docs(args[1..]),
         "generators" => Commands.Generators(args[1..]),
         "web" => Commands.Web(args[1..]),
         _ => throw new UsageException($"Unknown command '{args[0]}'."),

@@ -7,7 +7,8 @@ namespace FormatStudio.Dsl;
 
 /// <summary>
 /// The short string form of type expressions: <c>u16be</c>, <c>Foo[]</c>, <c>Foo[4]</c>, <c>Foo[u8]</c>, <c>Foo[eof]</c>,
-/// <c>Foo[count]</c>, <c>Foo?</c>, <c>string</c>, <c>bytes</c>, <c>nbt</c>, <c>nbt(java)</c>.
+/// <c>Foo[count]</c>, <c>Foo?</c>, <c>string</c>, <c>bytes</c>, <c>bit</c>, <c>nbt</c>, <c>nbt(java)</c>. The other bit types
+/// (<c>{uint: n}</c>, <c>{bits: T}</c>, ...) and <c>total</c> arrays have only the mapping form.
 /// </summary>
 public static partial class TypeExpressions
 {
@@ -51,6 +52,7 @@ public static partial class TypeExpressions
         {
             case "string": return new StringRef(null, LengthSpec.Default);
             case "bytes": return new BytesRef(LengthSpec.Default);
+            case "bit": return new BitRef();
         }
 
         if (text.EndsWith(')'))
@@ -98,6 +100,8 @@ public static partial class TypeExpressions
         {
             case PrimitiveRef primitive:
                 return primitive.ToString();
+            case BitRef:
+                return "bit";
             case NamedRef { As: null, Tag: null } named when named.Arguments.All(IsArgument):
                 return named.ToString();
             case StringRef { Encoding: null, Length.Kind: LengthKind.Default, Max: null }:
@@ -112,7 +116,7 @@ public static partial class TypeExpressions
                 return native.ToString();
             case OptionalRef optional:
                 return TryFormat(optional.Inner) is { } inner ? inner + "?" : null;
-            case ArrayRef array when array.Length.Kind is not (LengthKind.Zero or LengthKind.Until):
+            case ArrayRef array when array.Length.Kind is not (LengthKind.Zero or LengthKind.Until or LengthKind.Total):
                 if (array.Length.Expression is { } expression && (expression.Contains('[') || expression.Contains(']')))
                     return null;
                 return TryFormat(array.Element) is { } element ? $"{element}[{FormatLength(array.Length)}]" : null;

@@ -70,6 +70,11 @@ fs_arena_free(&arena);
 | Format | C |
 |---|---|
 | `bool`, `u8` ... `u64`, `i8` ... `i64`, varints, zigzag | `bool`, `uint8_t` ... `int64_t` |
+| `u24`, `i24`, `u40`, `i40` | Not supported yet: every definition that uses one is reported as an error ("u24 is not supported by the c generator yet"), the others are generated |
+| `min(a, b, ...)`, `max(a, b, ...)`, `bitlen(x)` in expressions | Not supported yet: every definition that uses one is reported as an error ("bitlen() is not supported by the c generator yet"), the others are generated |
+| `{align: N}` fields | Not supported yet: every definition that uses one is reported as an error ("align is not supported by the c generator yet"), the others are generated |
+| [Bit regions](dsl.md#bit-regions): `bit`, `{uint: n}`, `{int: n}`, `{bitvar: g}`, `{bits: T}`, arrays with a `total`, `weight`, `virtual` fields | Not supported yet: every definition that uses one is reported as an error ("The type {bits: ...} is not supported by the c generator yet"), the others are generated |
+| `sizeof(...)`, `crc32(...)` in computed fields, `verify: strict` | Not supported yet: every definition that uses one is reported as an error ("sizeof() and crc32() is not supported by the c generator yet", "verify is not supported by the c generator yet"), the others are generated; `verify: warn` needs nothing from generated code |
 | `f32`, `f64` | `float`, `double` |
 | `f16` | `uint16_t`: the half's bits (`fs_f16_to_f64` and `fs_f64_to_f16` convert) |
 | `uuid` | `fs_uuid`, 16 bytes in RFC 4122 order |

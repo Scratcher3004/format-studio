@@ -1,0 +1,3 @@
+alias: PadByte
+doc: uint 8.
+type: {bits: {uint: 8}, fill: 0xb4, always: true, check: strict}

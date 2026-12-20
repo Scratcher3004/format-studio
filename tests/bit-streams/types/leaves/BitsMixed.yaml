@@ -1,0 +1,6 @@
+struct: BitsMixed
+fields:
+  - {name: a, type: {uint: 3}}
+  - {name: b, type: bit}
+  - {name: c, type: {uint: 10}}
+  - {name: d, type: {bitvar: 3}}

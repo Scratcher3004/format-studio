@@ -39,6 +39,7 @@ public sealed class Codec(FormatProject project)
         var diagnostics = new DiagnosticBag();
         var reader = new WireReader(data);
         var context = new ValueContext(project, evaluateComputed: false);
+        context.EncodeValue = EncodeMeasure(context);
         var root = new SpanNode { Name = "$", Path = "$", Type = type.ToString(), Offset = 0 };
         JsonNode? value = null;
         try
@@ -70,6 +71,7 @@ public sealed class Codec(FormatProject project)
         var diagnostics = new DiagnosticBag();
         var writer = new WireWriter();
         var context = new ValueContext(project, evaluateComputed: true);
+        context.EncodeValue = EncodeMeasure(context);
         try
         {
             new Encoder(this, writer, context, diagnostics).Write(type, value, null, "$");
@@ -86,11 +88,65 @@ public sealed class Codec(FormatProject project)
         return new EncodeResult(writer.ToArray(), diagnostics);
     }
 
+    /// <summary>The encoder that <c>sizeof</c> and <c>crc32</c> use to find the bytes of fields; their diagnostics are left out (the fields are encoded again for real).</summary>
+    private Func<TypeRef, JsonNode?, StructScope, string, byte[]> EncodeMeasure(ValueContext context) => (type, value, scope, path) =>
+    {
+        var inner = new WireWriter();
+        new Encoder(this, inner, context, new DiagnosticBag()).Write(type, value, scope, path);
+        return inner.ToArray();
+    };
+
     internal Endian EndianOf(PrimitiveRef primitive) => primitive.Endian ?? project.Defaults.Endian;
 
     internal PrimitiveRef PrefixOf(LengthSpec length) => length.Prefix ?? project.Defaults.Length;
 
     internal static string Describe(TypeRef type) => TypeExpressions.TryFormat(type) ?? type.ToString();
+
+    /// <summary>The width of a bit integer: its literal, or its expression evaluated in the scope of the struct. It is not range checked (see <see cref="WidthProblem"/>).</summary>
+    internal static long BitWidth(BitIntRef bits, StructScope? scope, ValueContext context)
+    {
+        if (bits.LiteralWidth is { } literal) return literal;
+        if (scope == null) throw new ExprException($"Width expression '{bits.WidthExpr}' outside a struct");
+        return context.Evaluator.EvaluateLong(Expr.Parse(bits.WidthExpr), scope);
+    }
+
+    /// <summary>The message for a width that isn't 0 to 64 (signed: 1 to 64), or null when it is.</summary>
+    internal static string? WidthProblem(BitIntRef bits, long width) =>
+        width < (bits.Signed ? 1 : 0) || width > 64 ? $"Width {width} for {(bits.Signed ? "int" : "uint")} is not in {(bits.Signed ? 1 : 0)}..64" : null;
+
+    private static decimal Pow2(int exponent) => exponent == 64 ? 18446744073709551616m : (decimal)(1UL << exponent);
+
+    /// <summary>The smallest and the largest value of a bit integer of the given width.</summary>
+    internal static (decimal Min, decimal Max) BitRange(BitIntRef bits, int width) => bits.Signed
+        ? (-Pow2(width - 1), Pow2(width - 1) - 1)
+        : (-bits.Excess, Pow2(width) - 1 - bits.Excess);
+
+    /// <summary>The value of the raw bits of a bit integer: sign extended, or the raw value less the excess.</summary>
+    internal static decimal BitValue(ulong raw, int width, BitIntRef bits)
+    {
+        if (!bits.Signed) return (decimal)raw - bits.Excess;
+        return width == 64 ? (long)raw : (raw >> (width - 1)) != 0 ? (decimal)raw - Pow2(width) : raw;
+    }
+
+    /// <summary>
+    /// The raw bits of a value of a bit integer, or an <see cref="EncodeException"/> naming the range when it doesn't fit (as
+    /// for the members of a bitfield).
+    /// </summary>
+    internal static ulong BitRaw(JsonNode? value, int width, BitIntRef bits)
+    {
+        var number = JsonValues.Number(value) ?? throw new EncodeException($"Expected an integer, got {Show(value)}");
+        var (min, max) = BitRange(bits, width);
+        if (number != decimal.Truncate(number) || number < min || number > max)
+        {
+            throw new EncodeException($"{number} doesn't fit {(bits.Signed ? "int" : "uint")} {width}" + (bits.Excess != 0 ? $" excess {bits.Excess}" : "") + $" ({min}..{max})");
+        }
+
+        if (!bits.Signed) return (ulong)(number + bits.Excess);
+        return width == 64 ? unchecked((ulong)(long)number) : unchecked((ulong)(long)number) & ((1UL << width) - 1);
+    }
+
+    /// <summary>The bytes an align field takes after <paramref name="content"/> bytes counted from its start.</summary>
+    internal static int AlignPadding(long content, int to) => (int)((to - content % to) % to);
 
     /// <summary>A value for error messages, shortened.</summary>
     public static string Show(JsonNode? value)
@@ -175,17 +231,57 @@ public sealed class Codec(FormatProject project)
                 node.Error = e.Message;
                 throw new DecodeException(e.Message, reader.Position, path);
             }
+            catch (InvalidOperationException e) when (reader.InBits)
+            {
+                // A byte type in a bit region: the validator reports it; here the wire reader refuses.
+                var message = $"{e.Message}: only bit types can be inside a bits region";
+                node.Error = message;
+                throw new DecodeException(message, reader.Position, path);
+            }
             finally
             {
-                node.Length = reader.Position - node.Offset;
+                if (reader.InBits && node.BitOffset is { } start)
+                {
+                    // Inside a bit region the value ends at a bit; its bytes are those that hold its bits.
+                    var end = reader.BitPosition;
+                    node.Length = (int)((end + 7) / 8) - node.Offset;
+                    node.BitLength = (int)(end - start);
+                }
+                else
+                {
+                    node.Length = reader.Position - node.Offset;
+                }
             }
         }
 
         private SpanNode Child(SpanNode parent, string name, string path, TypeRef type)
         {
             var child = new SpanNode { Name = name, Path = path, Type = Describe(type), Offset = reader.Position };
+            if (reader.InBits) child.BitOffset = reader.BitPosition;
             parent.Children.Add(child);
             return child;
+        }
+
+        /// <summary>Bit types read the bits of a bit region; outside one there is nothing to read them from.</summary>
+        private void RequireBits(TypeRef type)
+        {
+            if (!reader.InBits) throw reader.Error($"The bit type {Describe(type)} is only valid inside a bits region");
+        }
+
+        /// <summary>The number of bits of a bit integer of the given struct, within 0 to 64.</summary>
+        private int BitWidth(BitIntRef bits, StructScope? scope)
+        {
+            var width = Codec.BitWidth(bits, scope, context);
+            if (Codec.WidthProblem(bits, width) is { } problem) throw reader.Error(problem);
+            return (int)width;
+        }
+
+        /// <summary>The total of an array: how much its elements weigh together.</summary>
+        private long Total(LengthSpec length, StructScope? scope)
+        {
+            var total = context.Evaluator.EvaluateLong(Expr.Parse(length.Expression!), scope ?? (IExprScope)new DictionaryScope([]));
+            if (total < 0) throw reader.Error($"Negative total {total}");
+            return total;
         }
 
         private JsonNode? ReadInner(TypeRef type, StructScope? scope, SpanNode node, string path)
@@ -275,6 +371,34 @@ public sealed class Codec(FormatProject project)
                     node.Display = $"{items.Count} items";
                     return items;
                 }
+                case ArrayRef { Length.Kind: LengthKind.Total } total:
+                {
+                    // Elements follow until their weights add up to the total; the one that reaches it is the last.
+                    var target = Total(total.Length, scope);
+                    var items = new JsonArray();
+                    long reached = 0;
+                    while (reached < target)
+                    {
+                        if (items.Count >= codec.MaxCount) throw reader.Error($"More than {codec.MaxCount} elements");
+                        var itemPath = $"{path}[{items.Count}]";
+                        var before = reader.BitPosition;
+                        var item = Read(total.Element, scope, Child(node, $"[{items.Count}]", itemPath, total.Element), itemPath);
+                        var weight = context.Weight(total.Element, item, scope);
+                        if (weight == 0 && reader.BitPosition == before)
+                            throw new DecodeException($"Element [{items.Count}] reads nothing and weighs 0, so the list would never end", reader.Position, itemPath);
+                        if (reached + weight > target)
+                        {
+                            throw new DecodeException($"Element [{items.Count}] adds {weight} to {reached}, which is past the total {target}",
+                                reader.Position, itemPath);
+                        }
+
+                        reached += weight;
+                        items.Add(item);
+                    }
+
+                    node.Display = $"{items.Count} items, total {target}";
+                    return items;
+                }
                 case ArrayRef array:
                 {
                     var count = ReadCount(array.Length, scope, node, path, MinSize(array.Element));
@@ -341,9 +465,64 @@ public sealed class Codec(FormatProject project)
                 }
                 case NamedRef named:
                     return ReadNamed(named, scope, node, path);
+                case BitRef:
+                {
+                    RequireBits(type);
+                    var bit = reader.ReadBit();
+                    node.Display = bit ? "true" : "false";
+                    return JsonValue.Create(bit);
+                }
+                case BitIntRef bits:
+                {
+                    RequireBits(type);
+                    var width = BitWidth(bits, scope);
+                    var number = BitValue(reader.ReadBits(width), width, bits);
+                    node.Display = number.ToString(CultureInfo.InvariantCulture);
+                    return JsonValues.FromInteger(number);
+                }
+                case BitVarRef bitvar:
+                {
+                    RequireBits(type);
+                    var number = reader.ReadBitVar(bitvar.Group, bitvar.Max, out var minimal);
+                    if (!minimal) diagnostics.Warning($"The bitvar {number} ends with a zero group; it re-encodes shorter", path: path);
+                    node.Display = number.ToString(CultureInfo.InvariantCulture);
+                    return JsonValues.FromInteger(number);
+                }
+                case BitRegionRef region:
+                    return ReadBitRegion(region, scope, node, path);
                 default:
                     throw reader.Error($"Unsupported type {type}");
             }
+        }
+
+        /// <summary>The bits of a bit region (as its <c>content</c>), then its padding up to the next byte, checked against the fill.</summary>
+        private JsonNode? ReadBitRegion(BitRegionRef region, StructScope? scope, SpanNode node, string path)
+        {
+            if (reader.InBits) throw reader.Error("A bit region can't contain another bit region");
+            reader.BeginBits();
+            var value = Read(region.Inner, scope, Child(node, "content", path, region.Inner), path);
+            var end = reader.BitPosition;
+            var (bits, got, expected) = reader.EndBits(region.Fill, region.Always);
+            if (bits == 0) return value;
+            var padding = new SpanNode
+            {
+                Name = "padding", Path = path + ".padding", Type = "padding", Offset = (int)(end / 8), Length = 1, BitOffset = end, BitLength = bits,
+                Display = Convert.ToString((long)got, 2).PadLeft(bits, '0'),
+            };
+            node.Children.Add(padding);
+            if (got == expected) return value;
+            var message = $"Invalid padding at bit {end}: the {bits} bits are {padding.Display}, but {Convert.ToString((long)expected, 2).PadLeft(bits, '0')} would re-encode";
+            switch (region.Check ?? Project.Defaults.Check)
+            {
+                case PaddingCheck.Strict:
+                    padding.Error = message;
+                    throw new DecodeException(message, (int)(end / 8), path);
+                case PaddingCheck.Warn:
+                    diagnostics.Warning(message, path: path);
+                    break;
+            }
+
+            return value;
         }
 
         /// <summary>The rest of a sized region with a fill: checked against the pattern and shown as a padding node.</summary>
@@ -373,6 +552,48 @@ public sealed class Codec(FormatProject project)
             }
         }
 
+        /// <summary>
+        /// The padding of an align field: the bytes up to the next multiple of its size, counted from <paramref name="start"/>.
+        /// They are checked against the fill pattern and shown as the field's node.
+        /// </summary>
+        private void ReadAlign(AlignRef align, int start, SpanNode node, string path)
+        {
+            try
+            {
+                var content = reader.Position - start;
+                if (align.Max is { } max && content > max)
+                    throw new DecodeException($"The content is {content} bytes, but the region can have at most {max}", reader.Position, path);
+                var offset = reader.Position;
+                var padding = reader.Take(AlignPadding(content, align.To));
+                var fill = align.Fill ?? "00";
+                node.Display = Hex.Format(padding[..Math.Min(padding.Length, 16)]) + (padding.Length > 16 ? "…" : "");
+                var pattern = Convert.FromHexString(fill);
+                var bad = -1;
+                for (var i = 0; i < padding.Length && bad < 0; i++)
+                    if (padding[i] != pattern[i % pattern.Length]) bad = i;
+                if (bad < 0) return;
+                var why = $"in the padding: it would re-encode as {TypeExpressions.FormatFill(fill)}";
+                switch (align.Check ?? Project.Defaults.Check)
+                {
+                    case PaddingCheck.Strict:
+                        throw new DecodeException($"Byte 0x{padding[bad]:x2} {why}", offset + bad, path);
+                    case PaddingCheck.Warn:
+                        diagnostics.Warning($"Byte 0x{padding[bad]:x2} at offset {offset + bad} {why}", path: path);
+                        break;
+                }
+            }
+            catch (DecodeException e)
+            {
+                e.Path ??= path;
+                node.Error = e.Message;
+                throw;
+            }
+            finally
+            {
+                node.Length = reader.Position - node.Offset;
+            }
+        }
+
         private string ReadString(int count, StringEncoding encoding, StringPadding padding = StringPadding.None, char pad = '\0')
         {
             var start = reader.Position;
@@ -392,6 +613,7 @@ public sealed class Codec(FormatProject project)
             FixedPointRef fixedPoint => Primitives.MinWireSize(fixedPoint.Base.Kind),
             NamedRef { As: { } asType } => Primitives.MinWireSize(asType.Kind),
             NamedRef named when Project.Find(named.Name) is EnumDef enumDef => Primitives.MinWireSize(enumDef.Type.Kind),
+            BitRegionRef => 1,
             _ => 0,
         };
 
@@ -480,16 +702,32 @@ public sealed class Codec(FormatProject project)
                 {
                     var obj = new JsonObject();
                     var structScope = new StructScope(context, structDef, obj, scope, context.Arguments(named, structDef, scope));
+                    // Align fields count from the start of the struct, or of the field they name.
+                    var structStart = reader.Position;
+                    var verified = structDef.Fields.Any(f => f.Verify != null) ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+                    var starts = structDef.Fields.Any(f => f.Type is AlignRef { From: not null }) ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
                     foreach (var field in structDef.Fields)
                     {
                         var fieldPath = path == "$" ? field.Name : $"{path}.{field.Name}";
+                        if (field.Virtual) continue;
                         if (field.If != null && !context.Evaluator.EvaluateBool(Expr.Parse(field.If), structScope)) continue;
+                        if (field.Type is AlignRef align)
+                        {
+                            ReadAlign(align, align.From != null && starts!.TryGetValue(align.From, out var from) ? from : structStart, Child(node, field.Name, fieldPath, align), fieldPath);
+                            continue;
+                        }
+
+                        if (starts != null) starts[field.Name] = reader.Position;
+                        if (field.Verify != null) verified![field.Name] = reader.Position;
                         var value = Read(field.Type, structScope, Child(node, field.Name, fieldPath, field.Type), fieldPath);
                         if (field.Const != null && !JsonValues.DeepEquals(field.Const, value))
                             diagnostics.Warning($"Expected const {field.Const.ToJsonString()}, got {value?.ToJsonString() ?? "null"}", path: fieldPath);
                         CheckConstraints(field, value, fieldPath);
                         obj[field.Name] = value;
                     }
+
+                    foreach (var field in structDef.Fields.Where(f => f.Verify != null && verified!.ContainsKey(f.Name)))
+                        Verify(field, structScope, obj[field.Name], verified![field.Name], path == "$" ? field.Name : $"{path}.{field.Name}");
 
                     return obj;
                 }
@@ -556,6 +794,31 @@ public sealed class Codec(FormatProject project)
                 default:
                     throw reader.Error($"Unsupported definition {definition.Kind}");
             }
+        }
+
+        /// <summary>
+        /// Calculates a field with <c>verify</c> again from the values read and compares: a mismatch is an error for strict, a
+        /// warning otherwise. Only canonical data can match: the values are encoded again to find sizes and checksums.
+        /// </summary>
+        private void Verify(FieldDef field, StructScope scope, JsonNode? actual, int offset, string path)
+        {
+            JsonNode? expected;
+            try
+            {
+                expected = context.FromExprValue(scope.EvaluateComputed(field), field.Type);
+            }
+            catch (Exception e) when (e is ExprException or EncodeException)
+            {
+                expected = null;
+                if (field.Verify == PaddingCheck.Strict) throw new DecodeException($"Can't verify {field.Name} = {field.Computed}: {e.Message}", offset, path);
+                diagnostics.Warning($"Can't verify {field.Name} = {field.Computed}: {e.Message}", path: path);
+                return;
+            }
+
+            if (JsonValues.DeepEquals(expected, actual)) return;
+            var message = $"{field.Name} is {Show(actual)}, but {field.Computed} is {Show(expected)}";
+            if (field.Verify == PaddingCheck.Strict) throw new DecodeException(message, offset, path);
+            diagnostics.Warning(message, path: path);
         }
 
         private JsonNode EnumToJson(EnumDef enumDef, long raw, string path)
@@ -712,6 +975,28 @@ public sealed class Codec(FormatProject project)
 
                     break;
                 }
+                case ArrayRef { Length.Kind: LengthKind.Total } total:
+                {
+                    var items = value as JsonArray ?? throw Error($"Expected an array, got {Show(value)}");
+                    var target = context.Evaluator.EvaluateLong(Expr.Parse(total.Length.Expression!), scope ?? (IExprScope)new DictionaryScope([]));
+                    if (target < 0) throw Error($"Negative total {target}");
+                    long reached = 0;
+                    for (var i = 0; i < items.Count; i++)
+                    {
+                        var itemPath = $"{path}[{i}]";
+                        if (reached >= target) throw new EncodeException($"The total {target} is reached, so a reader stops before this element", itemPath);
+                        var before = writer.BitPosition;
+                        Write(total.Element, items[i], scope, itemPath);
+                        var weight = context.Weight(total.Element, items[i], scope);
+                        if (weight == 0 && writer.BitPosition == before)
+                            throw new EncodeException("The element writes nothing and weighs 0, so the list would never end", itemPath);
+                        if (reached + weight > target) throw new EncodeException($"The element adds {weight} to {reached}, which is past the total {target}", itemPath);
+                        reached += weight;
+                    }
+
+                    if (reached != target) throw Error($"The elements add up to {reached}, but the total is {target}");
+                    break;
+                }
                 case ArrayRef array:
                 {
                     var items = value as JsonArray ?? throw Error($"Expected an array, got {Show(value)}");
@@ -784,9 +1069,46 @@ public sealed class Codec(FormatProject project)
                 case NamedRef named:
                     WriteNamed(named, value, scope, path);
                     break;
+                case BitRef:
+                {
+                    RequireBits(type);
+                    writer.WriteBit(value?.GetValueKind() switch
+                    {
+                        JsonValueKind.True => true,
+                        JsonValueKind.False => false,
+                        _ => JsonValues.Number(value) is { } n and (0 or 1) ? n == 1 : throw Error($"Expected a boolean, got {Show(value)}"),
+                    });
+                    break;
+                }
+                case BitIntRef bits:
+                {
+                    RequireBits(type);
+                    var width = Codec.BitWidth(bits, scope, context);
+                    if (Codec.WidthProblem(bits, width) is { } problem) throw Error(problem);
+                    writer.WriteBits(BitRaw(value, (int)width, bits), (int)width);
+                    break;
+                }
+                case BitVarRef bitvar:
+                {
+                    RequireBits(type);
+                    writer.WriteBitVar(JsonValues.Number(value) ?? throw Error($"Expected an integer, got {Show(value)}"), bitvar.Group, bitvar.Max);
+                    break;
+                }
+                case BitRegionRef region:
+                    if (writer.InBits) throw Error("A bit region can't contain another bit region");
+                    writer.BeginBits();
+                    Write(region.Inner, value, scope, path);
+                    writer.EndBits(region.Fill, region.Always);
+                    break;
                 default:
                     throw Error($"Unsupported type {type}");
             }
+        }
+
+        /// <summary>Bit types write the bits of a bit region; outside one there is nothing to write them to.</summary>
+        private void RequireBits(TypeRef type)
+        {
+            if (!writer.InBits) throw Error($"The bit type {Describe(type)} is only valid inside a bits region");
         }
 
         private void WritePrimitive(PrimitiveRef primitive, JsonNode? value)
@@ -829,6 +1151,16 @@ public sealed class Codec(FormatProject project)
             var rest = size - bytes.Length;
             for (; rest >= unit.Length; rest -= unit.Length) writer.WriteBytes(unit);
             for (; rest > 0; rest--) writer.WriteByte(0);
+        }
+
+        /// <summary>The padding of an align field: the fill pattern up to the next multiple of its size, counted from <paramref name="start"/>.</summary>
+        private void WriteAlign(AlignRef align, int start, string path)
+        {
+            var content = writer.Length - start;
+            if (align.Max is { } max && content > max)
+                throw new EncodeException($"The content is {content} bytes, but the region can have at most {max}", path);
+            var pattern = Convert.FromHexString(align.Fill ?? "00");
+            for (var i = 0; i < AlignPadding(content, align.To); i++) writer.WriteByte(pattern[i % pattern.Length]);
         }
 
         /// <summary>The byte size of a padded field: a fixed length or a length expression, within the limit.</summary>
@@ -885,9 +1217,13 @@ public sealed class Codec(FormatProject project)
                     var structScope = new StructScope(context, structDef, obj, scope, context.Arguments(named, structDef, scope));
                     foreach (var key in obj.Select(pair => pair.Key).Where(key => structDef.Fields.All(f => f.Name != key)))
                         diagnostics.Warning($"Unknown field '{key}' in {structDef.Name}", path: path);
+                    // Align fields count from the start of the struct, or of the field they name.
+                    var structStart = writer.Length;
+                    var starts = structDef.Fields.Any(f => f.Type is AlignRef { From: not null }) ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
                     foreach (var field in structDef.Fields)
                     {
                         var fieldPath = path == "$" ? field.Name : $"{path}.{field.Name}";
+                        if (field.Virtual) continue;
                         try
                         {
                             if (field.If != null && !context.Evaluator.EvaluateBool(Expr.Parse(field.If), structScope))
@@ -897,13 +1233,22 @@ public sealed class Codec(FormatProject project)
                                 continue;
                             }
 
+                            if (field.Type is AlignRef align)
+                            {
+                                if (obj.ContainsKey(field.Name)) diagnostics.Warning("An align field has no value; the value is ignored", path: fieldPath);
+                                WriteAlign(align, align.From != null && starts!.TryGetValue(align.From, out var from) ? from : structStart, fieldPath);
+                                continue;
+                            }
+
+                            if (starts != null) starts[field.Name] = writer.Length;
+
                             var fieldValue = field.Computed != null
-                                ? FromExprValue(context.Evaluator.Evaluate(Expr.Parse(field.Computed), structScope), field.Type)
+                                ? context.FromExprValue(structScope.EvaluateComputed(field), field.Type)
                                 : obj.ContainsKey(field.Name) ? obj[field.Name] : field.Const ?? field.Default;
                             if (field.Const != null && obj[field.Name] is { } given && !JsonValues.DeepEquals(given, field.Const))
                                 diagnostics.Warning($"Replaced by const {field.Const.ToJsonString()}", path: fieldPath);
                             if (field.Const != null) fieldValue = field.Const;
-                            if (fieldValue == null && !obj.ContainsKey(field.Name) && !IsNullable(field.Type))
+                            if (fieldValue == null && !obj.ContainsKey(field.Name) && !context.IsNullable(field.Type))
                                 throw new EncodeException($"Missing field '{field.Name}'", fieldPath);
                             Write(field.Type, fieldValue, structScope, fieldPath);
                         }
@@ -955,6 +1300,10 @@ public sealed class Codec(FormatProject project)
                     {
                         writer.WriteInteger(tagPrimitive.Kind, codec.EndianOf(tagPrimitive), (long)tag);
                     }
+                    else if (variant.Tag != null)
+                    {
+                        Write(variant.Tag, JsonValues.FromInteger((long)tag), scope, path + ".tag");
+                    }
 
                     if (variantCase.Type != null) Write(variantCase.Type, caseValue, scope, $"{path}.{caseName}");
                     break;
@@ -993,24 +1342,6 @@ public sealed class Codec(FormatProject project)
                     throw Error($"Unsupported definition {definition.Kind}");
             }
         }
-
-        private bool IsNullable(TypeRef type) => Project.Unalias(type) switch
-        {
-            OptionalRef => true,
-            NativeRef native => Project.Bind(native).Type.Nullable,
-            _ => false,
-        };
-
-        private JsonNode? FromExprValue(object? value, TypeRef type) => value switch
-        {
-            null => null,
-            bool b => Project.Unalias(type) is PrimitiveRef { Kind: PrimitiveKind.Bool } ? JsonValue.Create(b) : JsonValue.Create(b ? 1 : 0),
-            decimal d => Project.Unalias(type) is PrimitiveRef { Kind: PrimitiveKind.Bool } ? JsonValue.Create(d != 0) : JsonValues.FromInteger(d),
-            double d => JsonValues.FromDouble(d),
-            string s => JsonValue.Create(s),
-            byte[] bytes => JsonValue.Create(Hex.Format(bytes)),
-            _ => throw Error($"A computed value of type {value.GetType().Name} can't be written"),
-        };
     }
 }
 

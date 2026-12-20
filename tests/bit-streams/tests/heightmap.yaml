@@ -1,0 +1,17 @@
+# The heightmap streams (HeightmapStream, 256 cells). Golden vectors H1..H7 and D1, checked with an independent Python model of the live Kotlin scheme.
+suite: heightmap
+type: HeightmapStream
+cases:
+  - {name: H1, type: "HeightmapStream", value: {"maxBits": 7, "nodes": [{"marker": 0, "count": 256, "value": 64}]}, hex: "07 22 12 05"}
+  - {name: H2, type: "HeightmapStream", value: {"maxBits": 0, "nodes": [{"marker": 0, "count": 256, "value": 0}]}, hex: "00 22 12"}
+  - {name: H3, type: "HeightmapStream", value: {"maxBits": 8, "nodes": [{"marker": 1, "base": 0, "stepCount": 255, "step": 1}]}, hex: "08 40 3F CE DA"}
+  - {name: H4, type: "HeightmapStream", value: {"maxBits": 7, "nodes": [{"marker": 0, "count": 100, "value": 64}, {"marker": 0, "count": 156, "value": 65}]}, hex: "07 33 06 01 96 50 6D"}
+  - {name: H5, type: "HeightmapStream", value: {"maxBits": 6, "nodes": [{"marker": 1, "base": 0, "stepCount": 63, "step": 1}, {"marker": 0, "count": 192, "value": 63}]}, hex: "06 40 F7 A4 41 FF"}
+  - {name: H6, type: "HeightmapStream", value: {"maxBits": 7, "nodes": [{"marker": 0, "count": 254, "value": 64}, {"marker": 3, "n": 2, "values": [3, 100]}]}, hex: "07 3B CE 06 40 F2 5A"}
+  - {name: H7, type: "HeightmapStream", value: {"maxBits": 7, "nodes": [{"marker": 0, "count": 255, "value": 64}, {"marker": 3, "n": 1, "values": [65]}]}, hex: "07 3F CE 06 30 6D"}
+  - {name: D1-negative-steps, type: "HeightmapStream", value: {"maxBits": 8, "nodes": [{"marker": 1, "base": 255, "stepCount": 255, "step": -1}]}, hex: "08 7F FF CD DA"}
+  - {name: small-variations, type: "HeightmapStream", value: {"maxBits": 5, "nodes": [{"marker": 2, "base": 10, "n": 5, "deltas": [1, -1, 0, 3, -4]}, {"marker": 0, "count": 250, "value": 3}]}, hex: "05 94 B5 CE 0A F3 1D"}
+  - {name: overshoot-decode, type: "HeightmapStream", hex: "07 26 12 05", expect: {"error": "past the total 256", "fails": "decode"}}
+  - {name: max-bits-over-32, type: "HeightmapStream", hex: "21 22 10 00 00 00 03", expect: {"warnings": ["is outside"], "value": {"maxBits": 33, "nodes": [{"marker": 0, "count": 256, "value": 1}]}}}
+  - {name: step-out-of-range, type: "HeightmapStream", value: {"maxBits": 8, "nodes": [{"marker": 1, "base": 0, "stepCount": 255, "step": 4}]}, expect: {"error": "doesn't fit uint 3 excess 4 (-4..3)", "fails": "encode"}}
+  - {name: value-wider-than-max-bits, type: "HeightmapStream", value: {"maxBits": 7, "nodes": [{"marker": 0, "count": 256, "value": 128}]}, expect: {"error": "doesn't fit uint 7", "fails": "encode"}}
